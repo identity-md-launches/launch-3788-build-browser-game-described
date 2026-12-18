@@ -23,18 +23,31 @@ import { clearOverlay, drawOverlay, type Marker } from './overlay';
 import { Particles } from './particles';
 import { buildRunner, type Carry } from './runner';
 import { createSound } from './sound';
+import { DRAIN_SECONDS, LIVE_RADIUS, Storm, type Drain } from './storm';
 import { BRIDGE_LEVEL, terraceMid } from './terrain';
 import { buildWeather } from './weather';
 
 type Difficulty = 'standard' | 'calm' | 'deluge';
-type Target = 'none' | 'crank' | 'bag' | 'hang' | 'takeBag' | 'takeLantern';
+type Target = 'none' | 'crank' | 'bag' | 'hang' | 'takeBag' | 'takeLantern' | 'drain';
+type Surge = 'waiting' | 'warned' | 'rising' | 'done';
 
-interface Tuning { floodSeconds: number; damage: number; hazardPace: number; warn: number }
+/**
+ * floodSeconds: flood time for the water to reach the bridge with every drain clogged.
+ * drain: how much each working drain slows the flood. gulp: flood seconds a drain takes back
+ * the moment it is cleared (the backed-up water rushing down it). strikeEvery: seconds between
+ * lightning strikes at the start (they come faster as the storm builds). surgeRise:
+ * metres the dam-break surge adds at the peak of the run.
+ */
+interface Tuning { floodSeconds: number; damage: number; hazardPace: number; warn: number; drain: number; gulp: number; strikeEvery: number; surgeRise: number }
 const TUNING: Record<Difficulty, Tuning> = {
-  standard: { floodSeconds: 340, damage: 0.2, hazardPace: 1, warn: 1.15 },
-  calm: { floodSeconds: 410, damage: 0.15, hazardPace: 0.8, warn: 1.35 },
-  deluge: { floodSeconds: 290, damage: 0.25, hazardPace: 1.25, warn: 0.95 },
+  standard: { floodSeconds: 300, damage: 0.2, hazardPace: 1, warn: 1.15, drain: 0.1, gulp: 7, strikeEvery: 15, surgeRise: 0.8 },
+  calm: { floodSeconds: 370, damage: 0.15, hazardPace: 0.8, warn: 1.35, drain: 0.12, gulp: 8, strikeEvery: 21, surgeRise: 0.55 },
+  deluge: { floodSeconds: 255, damage: 0.25, hazardPace: 1.25, warn: 0.95, drain: 0.085, gulp: 6, strikeEvery: 11, surgeRise: 1.0 },
 };
+/** The opening: no lightning and no debris while the player learns the stalls. */
+const OPENING = 40;
+const SURGE_SECONDS = 14;
+const CHAIN_WINDOW = 30;
 
 const GOAL = 8;
 const RADIUS = 0.4;
@@ -64,8 +77,10 @@ function setup(kit: Kit): Game {
   scene.add(particles.points);
   const weather = buildWeather(scene, particles, kit.quality === 'low' ? 1400 : kit.quality === 'medium' ? 2600 : 4000);
   const hazards = new Hazards(scene, particles, terrain);
+  const storm = new Storm(scene, particles, terrain);
   const sound = createSound(kit);
   const runner = buildRunner();
+  runner.group.name = 'runner';
   scene.add(runner.group);
 
   // ---- run state -----------------------------------------------------------
@@ -113,7 +128,26 @@ function setup(kit: Kit): Game {
   let lastStall: Stall | null = null;
   let toldHeavy = false;
   let toldDeep = false;
+  let floodClock = 0;
+  let surgeExtra = 0;
+  let surge: Surge = 'waiting';
+  let surgeAt = 150;
+  let surgeTime = 0;
+  let strikeIn = OPENING + 10;
+  let chain = 0;
+  let bestChain = 0;
+  let lastSaveAt = -100;
+  let drainsCleared = 0;
+  let shocks = 0;
+  let sheltered: Stall | null = null;
+  let toldClog = false;
+  let toldStrike = false;
+  let toldShelter = false;
+  let lastDrain: Drain | null = null;
 
+  /** Hazards come faster through the surge and for half a minute after it. */
+  const pace = (): number => tuning.hazardPace * (surge === 'rising' || (surge === 'done' && time < surgeAt + SURGE_SECONDS + 30) ? 1.5 : 1);
+  const stage = (): string => surge === 'warned' ? 'Dam failing' : surge === 'rising' ? 'Surge' : time < OPENING ? 'Drizzle' : surge === 'done' ? 'Last stand' : 'Rising';
   const floodAt = (t: number): number => {
     const u = t / tuning.floodSeconds;
     return START_LEVEL + (BRIDGE_LEVEL - START_LEVEL) * (0.55 * u + 0.45 * u * u);
@@ -135,6 +169,12 @@ function setup(kit: Kit): Game {
   const events: HazardEvents = {
     hurt(amount, fromX, fromZ, what) {
       if (over || invulnerable > 0) return false;
+      if (what === 'tile' && sheltered) {
+        // The saved awning takes the tile.
+        particles.burst(player.x, sheltered.floor + 2.6, player.z, 18, 2.5, 0.6, 0.35, 1.4, 1.0, 0.5, -6);
+        sheltered.glow.emissiveIntensity = 6;
+        return false;
+      }
       health = Math.max(0, health - amount);
       invulnerable = 1.0;
       hurtFlash = 1;
@@ -149,6 +189,12 @@ function setup(kit: Kit): Game {
         dropCarried(true);
       }
       for (const s of market.stalls) if (s.kind === 'awning' && !s.saved) s.crank = Math.max(0, s.crank - 0.35);
+      for (const d of storm.drains) d.clear = Math.max(0, d.clear - 0.4);
+      if (what === 'shock') {
+        shocks += 1;
+        particles.burst(player.x, ground() + 1, player.z, 30, 4, 0.5, 0.3, 0.8, 1.3, 2.4, -4);
+        kit.hud.say('Shocked. Stay out of the blue ring when a lamp post crackles.', 3);
+      }
       particles.burst(player.x, ground() + 1.2, player.z, 12, 3, 0.6, 0.35, 1.6, 0.5, 0.3, -4);
       if (what === 'debris' && !toldDeep) { toldDeep = true; kit.hud.say('Debris rides the flood. Jump it, or keep out of deep water.', 4); }
       return true;
@@ -170,7 +216,8 @@ function setup(kit: Kit): Game {
       results: [
         { label: 'Time', value: time2(time) },
         { label: 'Stalls saved', value: `${saved} of 12` },
-        { label: 'Sandbags laid', value: String(bagsPlaced) },
+        { label: 'Drains cleared', value: String(drainsCleared) },
+        { label: 'Best chain', value: `x${bestChain}` },
         { label: 'Lanterns hung', value: String(lanternsHung) },
         { label: 'Bridge clearance', value: `${clearance.toFixed(1)} m` },
       ],
@@ -191,6 +238,7 @@ function setup(kit: Kit): Game {
         { label: 'Time', value: time2(time) },
         { label: 'Stalls saved', value: `${saved} of ${GOAL}` },
         { label: 'Stalls lost', value: String(lost) },
+        { label: 'Drains cleared', value: String(drainsCleared) },
         { label: 'Sandbags laid', value: String(bagsPlaced) },
         { label: 'Lanterns hung', value: String(lanternsHung) },
       ],
@@ -204,16 +252,23 @@ function setup(kit: Kit): Game {
     score += 500 + Math.round(clearance * 40);
     health = Math.min(1, health + 0.15);
     dashCharges = MAX_DASH;
+    chain = time - lastSaveAt < CHAIN_WINDOW ? chain + 1 : 1;
+    lastSaveAt = time;
+    bestChain = Math.max(bestChain, chain);
+    const chainBonus = (chain - 1) * 150;
+    score += chainBonus;
     sound.play('save');
+    if (chain >= 2) setTimeout(() => sound.play('chain'), 380);
     particles.burst(stall.x, stall.floor + 2.4, stall.z + 1, 70, 5, 2, 0.4, stall.color.r * 2.4, stall.color.g * 2.4, stall.color.b * 2.4, 1.5);
     if (saved >= GOAL) { winRun(); return; }
     if (stall.opening) {
       market.openShortcut(stall);
       setTimeout(() => sound.play('shortcut'), 250);
-      kit.hud.say(`${stall.name} saved. A stair drops through the wall above it. ${GOAL - saved} to go.`, 4.5);
+      kit.hud.say(`${stall.name} saved${chain >= 2 ? `, chain x${chain} +${chainBonus}` : ''}. A stair drops through the wall above it. ${GOAL - saved} to go.`, 4.5);
     } else {
-      kit.hud.say(`${stall.name} saved. ${GOAL - saved} to go.`, 3.5);
+      kit.hud.say(`${stall.name} saved${chain >= 2 ? `, chain x${chain} +${chainBonus}` : ''}. ${GOAL - saved} to go.`, 3.5);
     }
+    if (saved === 1 && stall.kind === 'awning') setTimeout(() => { if (!over) kit.hud.say('A raised awning is shelter: tiles can\'t reach you under it, and strength comes back.', 4.5); }, 4800);
   };
 
   const nearestStall = (): Stall | null => {
@@ -238,22 +293,29 @@ function setup(kit: Kit): Game {
     return best;
   };
 
-  const nearDepot = (): boolean => market.depots.some((d) => Math.hypot(d.x - player.x, d.z - player.z) < 2.3);
+  const depotDistance = (): number => Math.min(...market.depots.map((d) => Math.hypot(d.x - player.x, d.z - player.z)));
+  const nearDepot = (): boolean => depotDistance() < 2.3;
+  const lanternDistance = (i: number): number => (i < 0 ? 99 : Math.hypot(market.lanterns[i].x - player.x, market.lanterns[i].z - player.z));
 
-  const work = (input: InputState, dt: number): { stall: Stall | null; cranking: boolean } => {
+  const work = (input: InputState, dt: number): { stall: Stall | null; cranking: boolean; drain: Drain | null } => {
     const stall = nearestStall();
     const lantern = carry === 'none' ? nearestLantern() : -1;
+    const drain = storm.nearestClogged(player.x, player.z, level);
     target = 'none';
     if (height < 0.3) {
       if (carry === 'sandbag' && stall && stall.kind === 'sandbag') target = 'bag';
       else if (carry === 'lantern' && stall && stall.kind === 'lantern') target = 'hang';
       else if (carry === 'none' && stall && stall.kind === 'awning') target = 'crank';
-      else if (carry === 'none' && lantern >= 0) target = 'takeLantern';
+      else if (drain) target = 'drain';
+      // Beside a depot with a lantern lying near, Work takes whichever is closer.
+      else if (carry === 'none' && lantern >= 0 && (!nearDepot() || lanternDistance(lantern) < depotDistance() - 0.6)) target = 'takeLantern';
       else if (carry === 'none' && nearDepot()) target = 'takeBag';
+      else if (carry === 'none' && lantern >= 0) target = 'takeLantern';
     }
     const key = input.device === 'touch' ? 'Work' : input.device === 'gamepad' ? 'X' : 'E';
-    if (target !== lastTarget || (stall !== lastStall && target !== 'none')) {
-      if (target === 'crank' && stall) kit.hud.say(`Hold ${key} to crank up the ${stall.name} awning`, 2.5);
+    if (target !== lastTarget || (stall !== lastStall && target !== 'none' && target !== 'drain') || (target === 'drain' && drain !== lastDrain)) {
+      if (target === 'drain') kit.hud.say(`Hold ${key} to clear the drain. Open drains slow the flood.`, 2.5);
+      else if (target === 'crank' && stall) kit.hud.say(`Hold ${key} to crank up the ${stall.name} awning`, 2.5);
       else if (target === 'bag' && stall) kit.hud.say(`Press ${key} to lay a sandbag at the ${stall.name}`, 2.5);
       else if (target === 'hang' && stall) kit.hud.say(`Press ${key} to hang the lantern at the ${stall.name}`, 2.5);
       else if (target === 'takeBag') kit.hud.say(`Press ${key} to shoulder a sandbag`, 2.5);
@@ -261,6 +323,7 @@ function setup(kit: Kit): Game {
     }
     lastTarget = target;
     lastStall = stall;
+    lastDrain = drain;
 
     let cranking = false;
     if (target === 'crank' && stall && input.held('use')) {
@@ -269,6 +332,24 @@ function setup(kit: Kit): Game {
       tickIn -= dt;
       if (tickIn <= 0) { tickIn = 0.11; sound.play('tick'); }
       if (stall.crank >= 1) save(stall);
+    } else if (target === 'drain' && drain && input.held('use')) {
+      cranking = true;
+      drain.clear = Math.min(1, drain.clear + dt / DRAIN_SECONDS);
+      tickIn -= dt;
+      if (tickIn <= 0) {
+        tickIn = 0.16;
+        sound.play('drop');
+        particles.burst(drain.x, Math.max(drain.floor, level) + 0.3, drain.z, 4, 2.2, 0.6, 0.35, 0.5, 0.38, 0.2, -7);
+      }
+      if (drain.clear >= 1) {
+        storm.open(drain, level, pace());
+        floodClock = Math.max(0, floodClock - tuning.gulp);
+        drainsCleared += 1;
+        score += 120;
+        sound.play('drainOpen');
+        const working = storm.working(level);
+        kit.hud.say(`Drain cleared. ${working} of ${storm.useful(level)} drains carry the water away.`, 3);
+      }
     } else if (input.pressed('use')) {
       if (target === 'bag' && stall) {
         carry = 'none';
@@ -308,17 +389,19 @@ function setup(kit: Kit): Game {
       }
     }
     if (!cranking) for (const s of market.stalls) if (s.kind === 'awning' && !s.saved && !s.lost && s !== stall) s.crank = Math.max(0, s.crank - dt * 0.05);
-    return { stall, cranking };
+    return { stall: target === 'drain' ? null : stall, cranking, drain: target === 'drain' ? drain : null };
   };
 
   const spawnHazards = (dt: number, storm: number) => {
-    const pace = tuning.hazardPace;
+    const pace = tuning.hazardPace * (surge === 'rising' ? 1.5 : 1);
     tileIn -= dt;
     if (tileIn <= 0) {
-      tileIn = (6.2 - storm * 4) / pace;
+      tileIn = (6.2 - storm * 4) / pace * (time < OPENING ? 1.4 : 1);
       const lead = tuning.warn * 0.7;
       const a = Math.random() * Math.PI * 2;
-      const r = Math.random() * 1.1;
+      // In the opening the tiles land close but miss, so the red ring is learned before it hurts.
+      const r = time < OPENING ? 2.1 + Math.random() * 0.8 : Math.random() * 1.1;
+      // Under a saved awning the tile lands on the awning: shown by a burst there, no hit.
       hazards.dropTile(player.x + velocity.x * lead + Math.cos(a) * r, player.z + velocity.z * lead + Math.sin(a) * r, tuning.warn, events);
       // Later in the storm the tiles come down in pairs.
       if (storm > 0.45 && Math.random() < storm * 0.6) {
@@ -326,21 +409,102 @@ function setup(kit: Kit): Game {
         hazards.dropTile(player.x + Math.cos(b) * 3, player.z + Math.sin(b) * 3, tuning.warn + 0.3, events);
       }
     }
-    debrisIn -= dt;
+    debrisIn -= time < OPENING ? 0 : dt;
     if (debrisIn <= 0) {
       debrisIn = (8 - storm * 5) / pace;
-      if (hazards.debrisAfloat < 2 + storm * 6) {
-        for (let attempt = 0; attempt < 14; attempt += 1) {
-          const a = Math.random() * Math.PI * 2;
-          const r = 11 + Math.random() * 12;
-          const x = player.x + Math.cos(a) * r;
-          const z = player.z + Math.sin(a) * r;
-          if (Math.abs(x) > 33 || z > 26.5 || terrain.groundY(x, z) > level - 0.6) continue;
-          if (hazards.launch(x, z, player.x, player.z, 2 + Math.random() * 1.4 + storm)) sound.play('splash');
-          break;
-        }
+      if (hazards.debrisAfloat < 2 + storm * 6) launchDebris(storm);
+    }
+  };
+
+  const launchDebris = (storm: number): boolean => {
+    for (let attempt = 0; attempt < 14; attempt += 1) {
+      const a = Math.random() * Math.PI * 2;
+      const r = 11 + Math.random() * 12;
+      const x = player.x + Math.cos(a) * r;
+      const z = player.z + Math.sin(a) * r;
+      if (Math.abs(x) > 33 || z > 26.5 || terrain.groundY(x, z) > level - 0.6) continue;
+      if (hazards.launch(x, z, player.x, player.z, 2 + Math.random() * 1.4 + storm)) { sound.play('splash'); return true; }
+      return false;
+    }
+    return false;
+  };
+
+  /** The drains, the lightning and the dam-break surge. */
+  const runStorm = (dt: number, stormLevel: number, groundY: number) => {
+    // Drains clog by themselves, and debris drifting over an open one jams it.
+    for (const d of storm.drains) {
+      if (d.clogged || level >= d.floor + 1.4) continue;
+      d.clogIn -= dt;
+      const jammed = level > d.floor + 0.15 && hazards.sinkNear(d.x, d.z, 1.4);
+      if (d.clogIn > 0 && !jammed) continue;
+      storm.clog(d, level);
+      const near = Math.hypot(d.x - player.x, d.z - player.z) < 28;
+      if (near) sound.play('clog');
+      if (!toldClog) {
+        toldClog = true;
+        kit.hud.say('A drain has clogged and the water climbs faster. Find the orange grate and hold Work to clear it.', 5);
+      } else if (jammed) {
+        kit.hud.say('Debris jammed a drain.', 2.5);
       }
     }
+
+    // Lightning, once the opening is over.
+    if (time > OPENING) strikeIn -= dt;
+    if (strikeIn <= 0 && !storm.strike.active) {
+      strikeIn = (tuning.strikeEvery - stormLevel * tuning.strikeEvery * 0.45) / (surge === 'rising' ? 1.8 : 1);
+      const wet = storm.call(player.x, player.z, level, 1.9 * tuning.warn);
+      sound.play('crackle');
+      if (wet && !toldStrike) { toldStrike = true; kit.hud.say('A lamp post in the water is crackling. Get out of the blue ring before the lightning hits.', 4); }
+    }
+    if (storm.strike.active && storm.strike.left > 0 && Math.random() < dt * 4) sound.play('crackle');
+    const bolt = storm.update(dt, clock, level, kit.reducedMotion);
+    if (bolt === 'strike') {
+      sound.play('zap');
+      sound.thunder(0.05, 1);
+      market.flash(kit.reducedMotion ? 0.15 : 1);
+      if (!kit.reducedMotion) shake = Math.max(shake, 0.18);
+    }
+    if (bolt === 'strike' || bolt === 'live') {
+      const s = storm.strike;
+      const wading = groundY + height < level + 0.25 && level > groundY;
+      if (wading && Math.hypot(player.x - s.x, player.z - s.z) < LIVE_RADIUS) events.hurt(tuning.damage * 1.25, s.x, s.z, 'shock');
+    }
+
+    // The surge: the dam upstream gives way halfway through the storm.
+    if (surge === 'waiting' && time >= surgeAt - 10) {
+      surge = 'warned';
+      sound.play('surge');
+      kit.hud.say('The dam upstream is failing. A surge is coming in 10 seconds: get to higher ground.', 6);
+    } else if (surge === 'warned' && time >= surgeAt) {
+      surge = 'rising';
+      surgeTime = 0;
+      sound.play('surge');
+      sound.thunder(0, 1);
+      market.flash(kit.reducedMotion ? 0.15 : 1);
+      if (!kit.reducedMotion) shake = Math.max(shake, 0.6);
+      for (let i = 0; i < 4; i += 1) launchDebris(1);
+      kit.hud.say('The dam broke. The surge is here.', 4);
+    } else if (surge === 'rising') {
+      surgeTime += dt;
+      surgeExtra += (tuning.surgeRise * dt) / SURGE_SECONDS;
+      if (!kit.reducedMotion) shake = Math.max(shake, 0.06);
+      // A wall of spray along the water's edge.
+      for (let i = 0; i < 3; i += 1) particles.emit({ x: player.x + (Math.random() - 0.5) * 30, y: level + 0.1, z: player.z + 4 + Math.random() * 10, vx: 0, vy: 2 + Math.random() * 2, vz: -1.5, life: 0.8, size: 0.25, r: 0.5, g: 0.6, b: 0.7, lift: -6 });
+      if (surgeTime >= SURGE_SECONDS) { surge = 'done'; kit.hud.say('The surge has passed. The water keeps rising: save what you can.', 4); }
+    }
+
+    // Shelter under a saved awning.
+    const was = sheltered;
+    sheltered = null;
+    for (const s of market.stalls) {
+      if (!s.saved || s.lost || s.kind !== 'awning') continue;
+      if (Math.abs(player.x - s.x) < 2.2 && player.z > s.z + 0.9 && player.z < s.z + 3.1 && Math.abs(groundY - s.floor) < 0.3) { sheltered = s; break; }
+    }
+    if (sheltered && sheltered !== was) {
+      sound.play('shelter');
+      if (!toldShelter) { toldShelter = true; kit.hud.say('Sheltered. Tiles break on the awning and your strength comes back.', 3); }
+    }
+    if (sheltered) sheltered.glow.emissiveIntensity = Math.max(sheltered.glow.emissiveIntensity, 4 + Math.sin(clock * 4));
   };
 
   const placeCamera = (dt: number, snap: boolean, distance: number) => {
@@ -438,27 +602,35 @@ function setup(kit: Kit): Game {
       time = 0; score = 0; progress = 0; health = 1; level = START_LEVEL; invulnerable = 0; hurtFlash = 0; sinceHurt = 10;
       height = 0; vy = 0; dashCharges = MAX_DASH; dashTimer = 0; dashRefill = 0;
       carry = 'none'; carriedLantern = -1; saved = 0; lost = 0; bagsPlaced = 0; lanternsHung = 0;
-      tileIn = 4; debrisIn = 14; tickIn = 0; stepDistance = 0;
+      tileIn = 6; debrisIn = 6; tickIn = 0; stepDistance = 0;
+      floodClock = 0; surgeExtra = 0; surge = 'waiting'; surgeAt = tuning.floodSeconds * 0.5; surgeTime = 0;
+      strikeIn = 8; chain = 0; bestChain = 0; lastSaveAt = -100; drainsCleared = 0; shocks = 0; sheltered = null;
+      toldClog = false; toldStrike = false; toldShelter = false; lastDrain = null;
+      kit.hud.counter('dry', 'Still dry', null);
       target = 'none'; lastTarget = 'none'; lastStall = null; toldHeavy = false; toldDeep = false;
       over = false;
       started = true;
       market.reset(Math.floor(Math.random() * 100000));
       market.setLevel(level);
       hazards.clear();
+      storm.reset(tuning.hazardPace);
       weather.reset();
       particles.clear();
       placeCamera(0, true, 8.5);
       const best = Number(kit.store.get(bestKey())) || 0;
       kit.hud.crosshair(false);
-      kit.hud.say(`The river is rising. Save ${GOAL} stalls before it reaches the bridge.${best > 0 ? ` Best so far: ${best}.` : ''}`, 6);
+      kit.hud.say(`The river is rising. Follow a marker to a stall and save it.${best > 0 ? ` Best so far: ${best}.` : ''}`, 6);
     },
     update(dt: number, input: InputState) {
       time += dt;
       invulnerable = Math.max(0, invulnerable - dt);
       hurtFlash = Math.max(0, hurtFlash - dt * 2.5);
       sinceHurt += dt;
-      const storm = clamp01(time / tuning.floodSeconds);
-      level = floodAt(time);
+      const stormLevel = clamp01(time / tuning.floodSeconds);
+      // Every working drain slows the flood.
+      const relief = Math.min(0.6, tuning.drain * storm.working(level));
+      floodClock += dt * (1 - relief);
+      level = floodAt(floodClock) + surgeExtra;
 
       // Look and move.
       camYaw -= input.look.x;
@@ -468,7 +640,7 @@ function setup(kit: Kit): Game {
       const wantLength = Math.hypot(wantX, wantZ);
       if (wantLength > 1) { wantX /= wantLength; wantZ /= wantLength; }
 
-      const { stall, cranking } = work(input, dt);
+      const { stall, cranking, drain } = work(input, dt);
       if (cranking) { wantX *= 0.1; wantZ *= 0.1; }
 
       const groundY = ground();
@@ -530,6 +702,8 @@ function setup(kit: Kit): Game {
         facing += turn * Math.min(1, dt * 12);
       } else if (cranking && stall) {
         facing = Math.atan2(stall.x - player.x, stall.z - player.z);
+      } else if (cranking && drain) {
+        facing = Math.atan2(drain.x - player.x, drain.z - player.z);
       }
       if (height <= 0) {
         stepDistance += travelled;
@@ -540,6 +714,8 @@ function setup(kit: Kit): Game {
       if (depth > 0.8) {
         health = Math.max(0, health - (depth - 0.8) * 0.16 * dt);
         if (!toldDeep) { toldDeep = true; kit.hud.say('The water is too deep here. Get to higher ground.', 4); }
+      } else if (sheltered && depth < 0.1) {
+        health = Math.min(1, health + 0.05 * dt);
       } else if (depth < 0.1 && sinceHurt > 5) {
         health = Math.min(1, health + 0.012 * dt);
       }
@@ -554,24 +730,26 @@ function setup(kit: Kit): Game {
       }
       for (const l of market.lanterns) if (!l.held && !l.gone && l.z > 26.2) l.gone = true;
 
-      spawnHazards(dt, storm);
+      runStorm(dt, stormLevel, groundY);
+      spawnHazards(dt, stormLevel);
       hazards.update(dt, clock, level, { x: player.x, z: player.z, feet: groundY + height, ground: groundY, vx: velocity.x, vz: velocity.z }, tuning.damage, events);
 
       progress = Math.max(progress, saved / GOAL);
       placeCamera(dt, false, 8.5);
-      animate(dt, Math.min(1, speed / SPEED), cranking, storm, true);
+      animate(dt, Math.min(1, speed / SPEED), cranking, stormLevel, true);
 
       // The HUD.
       const hud = kit.hud;
       const dry = stillDry();
       const clearance = Math.max(0, BRIDGE_LEVEL - level);
       hud.objective(`Save ${GOAL} stalls before the bridge floods: ${saved} of ${GOAL}`);
-      hud.meter('health', 'Strength', health);
+      hud.meter('health', sheltered ? 'Strength (sheltered)' : 'Strength', health);
       hud.meter('bridge', 'Bridge clear', clamp01(clearance / (BRIDGE_LEVEL - START_LEVEL)));
-      hud.counter('saved', 'Saved', `${saved} / ${GOAL}`);
-      hud.counter('dry', 'Still dry', String(dry));
+      hud.counter('saved', 'Saved', `${saved} of ${GOAL}, ${dry} left`);
+      hud.counter('drains', 'Drains open', `${storm.working(level)} / ${storm.useful(level)}`);
       hud.counter('carry', 'Carrying', carry === 'sandbag' ? 'Sandbag' : carry === 'lantern' ? 'Lantern' : 'Nothing');
       hud.counter('dash', 'Dash', String(dashCharges));
+      hud.counter('storm', 'Storm', chain >= 2 && time - lastSaveAt < CHAIN_WINDOW ? `${stage()}, chain x${chain}` : stage());
       hud.counter('score', 'Score', String(Math.floor(score)));
 
       const markers: Marker[] = [];
@@ -587,7 +765,12 @@ function setup(kit: Kit): Game {
         if (bagsWanted) for (const d of market.depots) if (Math.hypot(d.x - player.x, d.z - player.z) < 26) markers.push({ x: d.x, y: d.terraceY + 2.4, z: d.z, color: 'rgba(120, 175, 255, 0.95)', label: 'Depot' });
         for (const l of market.lanterns) if (!l.gone && !l.held && Math.hypot(l.x - player.x, l.z - player.z) < 16) markers.push({ x: l.x, y: l.y + 1, z: l.z, color: 'rgba(255, 170, 120, 0.9)', label: 'Lantern' });
       }
-      const ring = target === 'crank' && stall && stall.crank > 0 ? { x: stall.x, y: stall.floor + 3, z: stall.z + 0.5, progress: stall.crank } : null;
+      if (carry !== 'sandbag') for (const d of storm.drains) {
+        if (!d.clogged || level >= d.floor + 1.4 || Math.hypot(d.x - player.x, d.z - player.z) > 30) continue;
+        markers.push({ x: d.x, y: Math.max(d.floor, level) + 1.4, z: d.z, color: 'rgba(255, 140, 70, 0.95)', urgent: level > d.floor - 0.3, label: 'Drain' });
+      }
+      const ring = target === 'crank' && stall && stall.crank > 0 ? { x: stall.x, y: stall.floor + 3, z: stall.z + 0.5, progress: stall.crank }
+        : target === 'drain' && drain && drain.clear > 0 ? { x: drain.x, y: Math.max(drain.floor, level) + 1.2, z: drain.z, progress: drain.clear } : null;
       drawOverlay(hud.canvas, hud.layout(), { camera, markers, playerX: player.x, playerZ: player.z, health, hurt: hurtFlash, channel: ring, reducedMotion: kit.reducedMotion, time: clock });
 
       if (over) return;
@@ -625,6 +808,10 @@ function setup(kit: Kit): Game {
           stallsNeeded: GOAL,
           waterLevel: Math.round(level * 100) / 100,
           bridgeClearance: Math.round(Math.max(0, BRIDGE_LEVEL - level) * 100) / 100,
+          drainsOpen: storm.working(level),
+          floodSlowdown: Math.round(Math.min(0.6, tuning.drain * storm.working(level)) * 100) / 100,
+          chain,
+          shocks,
         },
       };
     },

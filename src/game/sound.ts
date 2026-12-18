@@ -6,7 +6,8 @@ import type { Kit } from '../platform/kit/types';
 
 export type SoundName =
   | 'pick' | 'place' | 'hang' | 'drop' | 'save' | 'lost' | 'hit' | 'tileWarn' | 'tileSmash' | 'debrisHit'
-  | 'splash' | 'dash' | 'jump' | 'land' | 'tick' | 'shortcut' | 'win' | 'lose' | 'step' | 'wade' | 'empty' | 'ready';
+  | 'splash' | 'dash' | 'jump' | 'land' | 'tick' | 'shortcut' | 'win' | 'lose' | 'step' | 'wade' | 'empty' | 'ready'
+  | 'drainOpen' | 'clog' | 'crackle' | 'zap' | 'surge' | 'chain' | 'shelter';
 
 export interface SoundState {
   /** 0 to 1: how far the storm has built. */
@@ -213,6 +214,13 @@ export function createSound(kit: Kit): Sound {
     wade: () => { burst(0.18, 'bandpass', 600 + Math.random() * 300, 0.18, 0, 300); },
     empty: () => { tone(200, 'square', 0.08, 0.06, 160, 0, 0); },
     ready: () => { tone(note(19), 'sine', 0.15, 0.06); },
+    drainOpen: () => { burst(0.9, 'bandpass', 900, 0.4, 0, 180); tone(520, 'sine', 0.5, 0.12, 140, 0.05); [0, 0.1, 0.2].forEach((d) => tone(300 + Math.random() * 300, 'sine', 0.08, 0.06, 150, d)); },
+    clog: () => { burst(0.25, 'lowpass', 300, 0.5, 0, 90, brown); tone(110, 'triangle', 0.25, 0.18, 70); },
+    crackle: () => { for (let i = 0; i < 5; i += 1) burst(0.03, 'highpass', 4000 + Math.random() * 3000, 0.18, i * 0.05 + Math.random() * 0.03); },
+    zap: () => { burst(0.5, 'highpass', 2500, 0.6, 0, 800); tone(90, 'sawtooth', 0.4, 0.25, 40); tone(1800, 'square', 0.15, 0.08, 300); },
+    surge: () => { tone(note(-24), 'sawtooth', 2.4, 0.18, note(-29), 0, 0.3); tone(note(-17), 'sawtooth', 2.4, 0.12, note(-22), 0.15, 0.3); burst(3, 'lowpass', 200, 0.7, 0, 50, brown); },
+    chain: () => { [7, 12, 16].forEach((n, i) => pluck(note(n + 12), 0.12, i * 0.05)); },
+    shelter: () => { tone(note(7), 'sine', 0.6, 0.07); tone(note(14), 'sine', 0.7, 0.05, 0, 0.08); },
   };
 
   return {

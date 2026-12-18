@@ -11,9 +11,9 @@ import {
 
 export type StallKind = 'awning' | 'sandbag' | 'lantern';
 
-export const NEED_BAGS = 3;
+export const NEED_BAGS = 4;
 export const NEED_LANTERNS = 3;
-export const AWNING_SECONDS = 3.2;
+export const AWNING_SECONDS = 4.4;
 
 export interface Stall {
   index: number;
@@ -431,7 +431,8 @@ export function buildMarket(kit: Kit, scene: THREE.Scene): Market {
     if (kind === 'sandbag') {
       for (let b = 0; b < NEED_BAGS; b += 1) {
         const bag = new THREE.Mesh(bagGeometry, bagMaterial);
-        bag.position.set(-1.0 + b * 1.0, 0.2 + (b === 1 ? 0.02 : 0), 1.75);
+        // Three along the front, the fourth on top of them.
+        bag.position.set(b < 3 ? -1.0 + b * 1.0 : 0, b < 3 ? 0.2 + (b === 1 ? 0.02 : 0) : 0.52, 1.75);
         bag.rotation.y = (rand() - 0.5) * 0.3;
         bag.castShadow = true;
         bag.visible = false;

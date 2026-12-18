@@ -35,6 +35,7 @@ label, so colour is never the only cue:
 | Lantern stall | `rgba(255, 128, 96, 0.95)` | Lanterns |
 | Sandbag depot | `rgba(120, 175, 255, 0.95)` | Depot |
 | Loose lantern | `rgba(255, 170, 120, 0.9)` | Lantern |
+| Clogged drain | `rgba(255, 140, 70, 0.95)`, urgent when the water is within 0.3 m of it | Drain |
 | Crank ring | `rgba(255, 190, 110, 0.95)` on `rgba(10, 14, 22, 0.6)` | none |
 | Hurt edge | `rgba(190, 30, 20, a)` | none, and off with reduced motion |
 
@@ -43,6 +44,12 @@ sky/ground fill `0x5c6f96`/`0x22180f`, floodwater `0x2c3530` at 0.86 opacity, la
 `0xffa04a`/`0xffc27a`. The twelve awnings come from `STALL_COLOURS`, saturated market colours
 striped with cream `#efe4cf`. The runner's raincoat is `0xf2c230` (`src/game/runner.ts`), so the
 player stands out from the blue night. Falling-tile warnings are `0xff5a2a` (`src/game/hazards.ts`).
+
+Storm palette (`src/game/storm.ts`): drain iron `0x2a2f36`. The drain's rim glows blue `0x3a8cff`
+while it's open and orange `0xff7a2a` while it's clogged, with a muck `0x4b3a22` and leaf
+`0x3d5a26` pile on top. The open drain's swirl is `0x7fc8ff`. Lightning uses a warning ring
+`0x6fb4ff`, a bolt `0xe6f0ff` and a strike light `0x8cc4ff`. Blue is the only cold accent, and it
+means water: drains working, or water that is about to be live.
 
 ## Typography
 
@@ -78,7 +85,8 @@ shadows of its own.
 
 ## Shapes
 
-Overlay markers are diamonds, 6 px half-size, pulsing 15% when urgent. Off-screen targets are
+Overlay markers are diamonds, 6 px half-size, pulsing 15% when urgent. Drains are 1.8 × 1.4 m
+grates with five bars and a torus rim. The strike ring is 0.35 m wide with a 4.6 m outer radius. Off-screen targets are
 arrowheads on the view edge. The crank ring is a 20 px circle with a 5 px round-capped stroke. In
 the world, stalls are boxy timber frames with sagging striped cloth, roofs are four-sided cones,
 and sandbags are flattened spheres.
@@ -87,13 +95,22 @@ and sandbags are flattened spheres.
 
 - **Marker** (`src/game/overlay.ts`, `Marker`): `{ x, y, z, color, urgent?, label? }`. Shows a
   diamond with "Label 12 m" when in view, or an edge arrow with its distance when not.
-- **Crank ring** (`OverlayState.channel`): a progress ring over a stall while its awning is cranked.
-- **Kit HUD** (`kit.hud`): `objective` (the goal and count), meters `health` "Strength" and
-  `bridge` "Bridge clear", counters "Saved", "Still dry", "Carrying", "Dash" and "Score", and `say`
-  for prompts and events. They all live in `src/game/index.ts`, in `update`.
+- **Progress ring** (`OverlayState.channel`): fills over a stall while its awning is cranked, and
+  over a drain while it is cleared.
+- **Kit HUD** (`kit.hud`): `objective` (the goal and count), meters `health` "Strength" (labelled
+  "Strength (sheltered)" under a saved awning) and `bridge` "Bridge clear". Counters: "Saved"
+  ("3 of 8, 9 left"), "Drains open" ("4 / 6", working drains out of those not yet drowned),
+  "Carrying", "Dash", "Storm" (the stage: Drizzle, Rising, Dam failing, Surge, Last stand, plus
+  ", chain x3" while a save chain lasts) and "Score". `say` carries prompts and events. They all
+  live in `src/game/index.ts`, in `update`.
+- **Drain** (`src/game/storm.ts`, `Drain`): an iron grate with a glowing rim, a rubbish pile while
+  clogged and a turning swirl while open.
+- **Strike warning** (`Storm.call` and `update`): a blue ring over the water around a lamp post,
+  growing for 1.9 s × the storm's warning factor, then a bolt, sparks and a light.
 - **End screen** (`kit.end`): a title in the game's words ("The market stands", "The bridge went
-  under", "The flood took you", "Too many stalls went under"), a one-sentence reason, and up to
-  five result lines.
+  under", "The flood took you", "Too many stalls went under"), a one-sentence reason, and six
+  result lines (time, stalls, drains cleared, best chain or stalls lost, lanterns, sandbags or
+  bridge clearance).
 
 ## Responsive behavior
 
@@ -112,6 +129,6 @@ because WebGL on this machine was too slow to screenshot.
 - Do keep `theme` to the three tokens above, and add states through the kit's HUD rather than new
   panels.
 - Don't add a second overlay font size or weight. Don't flash or shake when `kit.reducedMotion`
-  is set.
+  is set. Keep any throb or flicker under 3 Hz (the strike ring is about 1.9 Hz).
 - Recipe for a new objective type: add a `StallKind` in `market.ts`, its marker colour and label
   in `index.ts`, its prompt in `work()`, and its sound in `sound.ts`.

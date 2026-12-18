@@ -11,7 +11,7 @@ import type { Terrain } from './terrain';
 
 export interface HazardEvents {
   /** The runner was hit. Returns false if the hit did not land (invulnerable). */
-  hurt(amount: number, fromX: number, fromZ: number, what: 'tile' | 'debris'): boolean;
+  hurt(amount: number, fromX: number, fromZ: number, what: 'tile' | 'debris' | 'shock'): boolean;
   sound(name: 'tileWarn' | 'tileSmash' | 'debrisHit' | 'splash'): void;
 }
 
@@ -67,6 +67,15 @@ export class Hazards {
     for (const d of this.debris) { d.active = false; d.mesh.visible = false; }
     this.tileHits = 0;
     this.debrisHits = 0;
+  }
+
+  /** Sinks the first piece of floating debris within `radius` of (x, z). Returns whether one was there. */
+  sinkNear(x: number, z: number, radius: number): boolean {
+    for (const d of this.debris) {
+      if (!d.active || d.life <= 0.6) continue;
+      if (Math.hypot(d.x - x, d.z - z) < radius) { d.life = 0.6; d.vx = 0; d.vz = 0; return true; }
+    }
+    return false;
   }
 
   /** A tile torn loose to land at (x, z) after `warn` seconds. */
