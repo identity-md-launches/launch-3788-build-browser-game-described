@@ -13,7 +13,7 @@ export type StallKind = 'awning' | 'sandbag' | 'lantern';
 
 export const NEED_BAGS = 4;
 export const NEED_LANTERNS = 3;
-export const AWNING_SECONDS = 4.4;
+export const AWNING_SECONDS = 5.2;
 
 export interface Stall {
   index: number;
@@ -38,6 +38,11 @@ export interface Stall {
   glow: THREE.MeshStandardMaterial;
   /** Shown raised, 0 drooping to 1 raised. */
   raise: number;
+  /**
+   * Whether the storm has reached this stall yet. Until it does the stall is secure (awning up,
+   * lanterns on their hooks) and there is nothing to save; the storm strikes the stalls in turn.
+   */
+  atRisk: boolean;
   sink: number;
 }
 
@@ -190,6 +195,8 @@ export interface Market {
   /** Drop a loose lantern at a spot. */
   dropLantern(index: number, x: number, z: number): void;
   openShortcut(stall: Stall): void;
+  /** The storm reaches a stall: its awning tears down, its lanterns blow loose, or water pours in. */
+  strike(stall: Stall): void;
   reset(seed: number): void;
   setLevel(level: number): void;
   /** Lightning, 0 to 1. */
@@ -469,7 +476,7 @@ export function buildMarket(kit: Kit, scene: THREE.Scene): Market {
     stalls.push({
       index, name: NAMES[index], kind, terrace, x, z, floor, color: colour,
       saved: false, lost: false, crank: 0, bags: 0, hung: 0, opening, group, awningPivot, bagMeshes, hookLanterns, glow,
-      raise: kind === 'awning' ? 0 : 1, sink: 0,
+      raise: 1, sink: 0, atRisk: false,
     });
   }
   goods.count = goodsCount;
@@ -534,7 +541,8 @@ export function buildMarket(kit: Kit, scene: THREE.Scene): Market {
   const bulbs = new THREE.InstancedMesh(bulbGeometry, bulbMaterial, 900);
   let bulbCount = 0;
   const lampHead = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, emissive: 0xffc27a, emissiveIntensity: 2.2 });
-  const strings: THREE.Group[] = [];
+  /** Each bulb's resting place, its terrace and how far along its string it hangs (0 at a post, 1 mid-span). */
+  const bulbRest: { x: number; y: number; z: number; k: number; sag: number }[] = [];
   for (let k = 0; k < TERRACES; k += 1) {
     const y = terraceY(k);
     const z = terraceFront(k) - 0.6;
@@ -551,9 +559,6 @@ export function buildMarket(kit: Kit, scene: THREE.Scene): Market {
       terrain.posts.push({ x, z, r: 0.25 });
     }
     // Strings of bulbs sagging across the street, swaying in the wind.
-    const holder = new THREE.Group();
-    scene.add(holder);
-    strings.push(holder);
     for (let s = 0; s < 3 && bulbCount < bulbs.count - 40; s += 1) {
       const sz = terraceMid(k) + 3.2 - s * 0.4;
       const x0 = -32 + s * 3;
@@ -565,6 +570,7 @@ export function buildMarket(kit: Kit, scene: THREE.Scene): Market {
         s3.setScalar(1);
         m4.compose(v3, q, s3);
         bulbs.setMatrixAt(bulbCount, m4);
+        bulbRest.push({ x: v3.x, y: v3.y, z: v3.z, k: k + s * 0.37, sag: Math.sin(t * Math.PI) });
         const hue = [0.08, 0.02, 0.13, 0.95, 0.55][(b + s) % 5];
         bulbs.setColorAt(bulbCount, new THREE.Color().setHSL(hue, 0.9, 0.62).multiplyScalar(2.2));
         bulbCount += 1;
@@ -718,6 +724,29 @@ export function buildMarket(kit: Kit, scene: THREE.Scene): Market {
 
   let flashLevel = 0;
   const near: Stall[] = [];
+  const bulbMatrix = new THREE.Matrix4();
+  const warmLamp = new THREE.Color(0xffb060);
+  const kitMotion = kit.reducedMotion ? 0.3 : 1;
+  const scatterRng = makeRng(977);
+  /** Blows a stall's lanterns loose across its own terrace, 6 to 12 m away. */
+  const scatter = (l: Lantern, r: () => number) => {
+    const home = stalls[l.home];
+    let x = home.x;
+    let z = home.z + 3;
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      const a = r() * Math.PI * 2;
+      const d = (attempt < 40 ? 6 : 4) + r() * 6;
+      const cx = home.x + Math.cos(a) * d;
+      const cz = home.z + Math.sin(a) * d;
+      if (terrain.terraceAt(cz) !== home.terrace || !terrain.walkable(cx, cz, 0.6)) continue;
+      x = cx;
+      z = cz;
+      break;
+    }
+    l.x = x;
+    l.z = z;
+    l.y = terrain.groundY(x, z);
+  };
 
   const market: Market = {
     terrain, stalls, lanterns, depots, lanternGeometry, playerLight,
@@ -751,33 +780,33 @@ export function buildMarket(kit: Kit, scene: THREE.Scene): Market {
         stall.crank = 0;
         stall.bags = 0;
         stall.hung = 0;
-        stall.raise = stall.kind === 'awning' ? 0 : 1;
+        stall.raise = 1;
+        stall.atRisk = false;
         stall.sink = 0;
         for (const b of stall.bagMeshes) b.visible = false;
-        for (const h of stall.hookLanterns) h.visible = false;
+        // Secure until the storm reaches it: the lanterns still on their hooks.
+        for (const h of stall.hookLanterns) h.visible = true;
         stall.group.rotation.set(0, 0, 0);
         stall.group.position.y = stall.floor;
       }
       for (const l of lanterns) {
-        const home = stalls[l.home];
-        let x = home.x;
-        let z = home.z + 3;
-        for (let attempt = 0; attempt < 40; attempt += 1) {
-          const a = r() * Math.PI * 2;
-          const d = 4 + r() * 6;
-          const cx = home.x + Math.cos(a) * d;
-          const cz = home.z + Math.sin(a) * d;
-          if (terrain.terraceAt(cz) !== home.terrace || !terrain.walkable(cx, cz, 0.6)) continue;
-          x = cx;
-          z = cz;
-          break;
-        }
-        l.x = x;
-        l.z = z;
-        l.y = terrain.groundY(x, z);
+        scatter(l, r);
         l.held = false;
-        l.gone = false;
-        l.mesh.visible = true;
+        l.gone = true;
+        l.mesh.visible = false;
+      }
+    },
+    strike(stall) {
+      stall.atRisk = true;
+      if (stall.kind === 'awning') stall.crank = 0;
+      if (stall.kind === 'lantern') {
+        for (const h of stall.hookLanterns) h.visible = false;
+        for (const l of lanterns) {
+          if (l.home !== stall.index) continue;
+          scatter(l, scatterRng);
+          l.held = false;
+          l.gone = false;
+        }
       }
     },
     setLevel(level) {
@@ -799,7 +828,7 @@ export function buildMarket(kit: Kit, scene: THREE.Scene): Market {
 
       // Awnings, sinking lost stalls, and the lamps.
       for (const stall of stalls) {
-        const raisedTarget = stall.lost ? 0 : stall.kind === 'awning' ? (stall.saved ? 1 : stall.crank) : 1;
+        const raisedTarget = stall.lost ? 0 : stall.kind === 'awning' ? (stall.saved || !stall.atRisk ? 1 : stall.crank) : 1;
         stall.raise += (raisedTarget - stall.raise) * Math.min(1, dt * 6);
         const flap = (stall.saved ? 0.02 : 0.08) * Math.sin(clock * (3 + stall.index * 0.3) + stall.index) * (0.5 + wind);
         stall.awningPivot.rotation.x = 1.3 - stall.raise * 1.0 + flap + (stall.lost ? 0.25 : 0);
@@ -845,7 +874,15 @@ export function buildMarket(kit: Kit, scene: THREE.Scene): Market {
         l.mesh.rotation.z = Math.sin(clock * 1.7 + l.x) * 0.2;
       }
 
-      for (let i = 0; i < strings.length; i += 1) strings[i].rotation.x = Math.sin(clock * 1.3 + i) * 0.004 * (1 + wind * 2);
+      // The strings swing across the street, most at mid-span and harder in the gusts.
+      const swing = kitMotion * (0.12 + wind * 0.35);
+      for (let i = 0; i < bulbRest.length; i += 1) {
+        const b = bulbRest[i];
+        const phase = clock * 1.3 + b.k * 1.7;
+        bulbMatrix.makeTranslation(b.x + Math.sin(phase * 0.7 + b.x * 0.05) * swing * 0.25 * b.sag, b.y + Math.abs(Math.sin(phase)) * swing * 0.3 * b.sag, b.z + Math.sin(phase) * swing * b.sag);
+        bulbs.setMatrixAt(i, bulbMatrix);
+      }
+      bulbs.instanceMatrix.needsUpdate = true;
       for (const m of looseMaterials) m.emissiveIntensity = 1.6 + Math.sin(clock * 7 + m.id) * 0.25;
 
       // Lend the pool of point lights to the stalls nearest the runner.
@@ -857,7 +894,7 @@ export function buildMarket(kit: Kit, scene: THREE.Scene): Market {
         const stall = near[i];
         if (!stall) { light.intensity = 0; continue; }
         light.position.set(stall.x, stall.floor + 2.0, stall.z + 1.6);
-        light.color.copy(stall.color).lerp(new THREE.Color(0xffb060), 0.6);
+        light.color.copy(stall.color).lerp(warmLamp, 0.6);
         const want = stall.saved ? 26 : 8 + 3 * Math.sin(clock * 11 + i);
         light.intensity += (want - light.intensity) * Math.min(1, dt * 4);
       }

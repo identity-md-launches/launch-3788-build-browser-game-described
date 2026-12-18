@@ -34,24 +34,32 @@ source change and commit the new `dist/`.
 
 The goal: save 8 of the 12 stalls before the river reaches the bridge deck.
 
+**The storm strikes the stalls in turn.** A stall starts secure. The storm reaches the bottom
+terrace first and works up the hill: one stall at the start, then about one every 20 to 35 s
+(at 0, 18, 40, 62, 84, 106, 135, 172, 190, 204, 218 and 232 s). A gust tears an awning down,
+blows a stall's lanterns loose, or sends water pouring into a stall. Only a stall the storm has
+reached can be saved, so the eighth save comes after the dam surge. Between strikes, clear drains
+and get above the water.
+
 **Saving stalls (the core).**
 
-- **Awning stalls:** stand at the stall and hold Work until the awning is cranked up (4.4 s). A hit
+- **Awning stalls:** stand at the stall and hold Work until the awning is cranked up (5.2 s). A hit
   knocks the crank back.
 - **Sandbag stalls:** shoulder a sandbag at a blue-flagged depot (one per terrace) and lay four at
   the stall. A sandbag slows you, and you can't dash or jump with one.
-- **Lantern stalls:** the wind has torn three lanterns loose. Pick them up and hang them at any
+- **Lantern stalls:** the wind tears three lanterns loose and scatters them 6 to 12 m away. Pick them up and hang them at any
   lantern stall. Once the water lifts them, they drift toward the river. Beside a depot with a
   lantern lying near, Work takes whichever is closer.
 - **Shortcuts:** a saved stall opens a wooden stair through the wall above it.
-- **Chain:** save stalls less than 30 s apart for a chain bonus (+150 points per link). The Storm
-  counter shows the chain while it lasts.
+- **Chain:** save stalls less than 30 s apart for a chain bonus (+150 points per link). The save
+  notice shows it.
 
 **Mechanics added in stage 2, and how they interact.**
 
 - **Storm drains (a resource to manage).** Six iron grates sit on the three lowest terraces. Each
-  open drain slows the flood (10% each on Monsoon, up to 60%), and clearing one sends the backed-up
-  water down at once (7 s of flood taken back on Monsoon). Drains clog on their own about once a
+  open drain slows the flood (8% each on Heavy rain, up to 45%), and a freshly cleared drain
+  rushes for a few seconds (7 s on Heavy), slowing the flood a further 20%. The water never falls.
+  The first clear of each drain scores 120, clearing it again 30. Drains clog on their own about once a
   minute, and a piece of **flood debris** that drifts over an open drain jams it. Hold Work at the
   orange, rubbish-piled grate to clear it (2.2 s). A drain more than 1.4 m under water no longer
   helps, so the lower drains matter early and the upper ones late. Clearing one means standing still
@@ -177,3 +185,23 @@ Findings and fixes:
 
 Completion: stage 2 is implemented and builds. In-browser play and the design probe are incomplete
 because this machine has no GPU (see limitations).
+
+## Validation record (stage 3 revision)
+
+This round answers a reviewer's report (answers in `.imd-responses.json`). Commands run on this
+machine, with what they returned:
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Typecheck | `npx tsc --noEmit -p .` | Passed, no errors |
+| Production build | `npm run build` | Passed: `dist/index.html`, one CSS file, one JS bundle (811 kB, 225 kB gzip). Asset URLs are relative (`./assets/…`) |
+| Source rules | grep of `src/game` for page globals, `setTimeout`, `Object.keys/values/entries/assign`, `Reflect`, `Proxy`, refused member names, `kit.owns`, `resume`, `preview` | Only hit: a comment that says there is no `kit.owns`, `resume()` or preview. `items.json` is `{ "items": [] }` |
+| Run length, near-optimal bot | `src/game` bundled with esbuild and run headless in Node against a mock kit. The bot drives only `InputState`, always works the nearest open stall, paths by the terrain's own collision, and dodges every tile and piece of debris | Heavy: won at 3:12 (no pauses) and 3:12 (1 s pause after every pickup). Light: won at 3:28. Wild: won at 4:04 (water 1.0 m under the deck), and 3:49 with drain detours (2.2 m). Every win came after the dam warning (1:56 Heavy, 1:48 Wild, 2:13 Light) |
+| Drain farming | same harness, bot only clears drains | The water rose every frame (no frame lower than the one before): 0.27 m at 0:30, 0.82 m at 1:30, 2.61 m at 2:30. The run was lost at 3:00 when too many stalls went under, with 5 drains cleared and 1,271 points |
+| Title-screen audio | same harness, `idle()` for 60 s against a context in each state | Suspended context: 0 sound sources scheduled. Running context: 62 (the title tune) |
+| Design probe | `taste.mjs --out test/scratch/taste` with Playwright installed in a temp directory | **Did not complete:** `render` failed with `page.screenshot: Timeout 30000ms exceeded` (no GPU here; WebGL under SwiftShader is too slow). No screenshot was taken or viewed |
+
+Limitations: there is no GPU on this machine, so this round was not played in a browser and the
+frame rate was not measured. The bulb sway, the strike effects and the shortened counters were
+checked by typecheck, build and source review only. The bot's run times are a floor. A person
+steering by the camera is slower.

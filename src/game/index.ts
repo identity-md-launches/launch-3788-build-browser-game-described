@@ -34,17 +34,29 @@ type Surge = 'waiting' | 'warned' | 'rising' | 'done';
 
 /**
  * floodSeconds: flood time for the water to reach the bridge with every drain clogged.
- * drain: how much each working drain slows the flood. gulp: flood seconds a drain takes back
- * the moment it is cleared (the backed-up water rushing down it). strikeEvery: seconds between
- * lightning strikes at the start (they come faster as the storm builds). surgeRise:
- * metres the dam-break surge adds at the peak of the run.
+ * drain: how much each working drain slows the flood. gulp: seconds a freshly cleared drain
+ * slows the flood further (the backed-up water rushing down it); the water never falls.
+ * strikeEvery: seconds between lightning strikes at the start (they come faster as the storm
+ * builds). surgeRise: metres the dam-break surge adds at the peak of the run.
  */
 interface Tuning { floodSeconds: number; damage: number; hazardPace: number; warn: number; drain: number; gulp: number; strikeEvery: number; surgeRise: number }
 const TUNING: Record<Difficulty, Tuning> = {
-  standard: { floodSeconds: 300, damage: 0.2, hazardPace: 1, warn: 1.15, drain: 0.1, gulp: 7, strikeEvery: 15, surgeRise: 0.8 },
-  calm: { floodSeconds: 370, damage: 0.15, hazardPace: 0.8, warn: 1.35, drain: 0.12, gulp: 8, strikeEvery: 21, surgeRise: 0.55 },
-  deluge: { floodSeconds: 255, damage: 0.25, hazardPace: 1.25, warn: 0.95, drain: 0.085, gulp: 6, strikeEvery: 11, surgeRise: 1.0 },
+  standard: { floodSeconds: 300, damage: 0.2, hazardPace: 1, warn: 1.15, drain: 0.08, gulp: 7, strikeEvery: 15, surgeRise: 0.8 },
+  calm: { floodSeconds: 340, damage: 0.15, hazardPace: 0.8, warn: 1.35, drain: 0.09, gulp: 8, strikeEvery: 21, surgeRise: 0.6 },
+  deluge: { floodSeconds: 280, damage: 0.25, hazardPace: 1.25, warn: 0.95, drain: 0.07, gulp: 6, strikeEvery: 11, surgeRise: 1.0 },
 };
+/** The most the drains can slow the flood, and the extra slowing while a cleared drain rushes. */
+const MAX_RELIEF = 0.45;
+const RUSH_RELIEF = 0.2;
+/**
+ * When the storm reaches each stall, in seconds from the start: bottom terrace first, then up the
+ * hill. A stall the storm has not reached is secure, so the eighth save can come no sooner than
+ * the eighth strike, after the dam surge.
+ */
+const STRIKE_AT = [0, 18, 40, 62, 84, 106, 135, 172, 190, 204, 218, 232];
+/** Score for clearing a drain the first time, and for clearing it again. */
+const DRAIN_SCORE = 120;
+const DRAIN_SCORE_AGAIN = 30;
 /** The opening: no lightning and no debris while the player learns the stalls. */
 const OPENING = 40;
 const SURGE_SECONDS = 14;
@@ -92,6 +104,8 @@ function setup(kit: Kit): Game {
   const focus = new THREE.Vector3(START_X, 2, START_Z);
   const moved = { x: 0, z: 0 };
   const carryColour = new THREE.Color(0xff7040);
+  const warmLight = new THREE.Color(0xffd29a);
+  const handAt = new THREE.Vector3();
   const viewSize = new THREE.Vector2();
   let tuning: Tuning = TUNING.standard;
   let difficulty: Difficulty = 'standard';
@@ -136,6 +150,17 @@ function setup(kit: Kit): Game {
   let lastStall: Stall | null = null;
   let toldHeavy = false;
   let toldDeep = false;
+  let toldDebris = false;
+  let toldQuiet = false;
+  /** Effects and notices that follow a moment later, counted in game time so pause holds them. */
+  const later: { at: number; run: () => void }[] = [];
+  const after = (seconds: number, run: () => void) => { later.push({ at: time + seconds, run }); };
+  /** The stalls in the order the storm reaches them, and how many it has reached. */
+  const strikeOrder: Stall[] = [];
+  let struck = 0;
+  /** Seconds a freshly cleared drain keeps rushing. */
+  let rushLeft = 0;
+  const drainsPaid = new Set<Drain>();
   let floodClock = 0;
   let surgeExtra = 0;
   let surge: Surge = 'waiting';
@@ -204,11 +229,14 @@ function setup(kit: Kit): Game {
         kit.hud.say('Shocked. Stay out of the blue ring when a lamp post crackles.', 3);
       }
       particles.burst(player.x, ground() + 1.2, player.z, 12, 3, 0.6, 0.35, 1.6, 0.5, 0.3, -4);
-      if (what === 'debris' && !toldDeep) { toldDeep = true; kit.hud.say('Debris rides the flood. Jump it, or keep out of deep water.', 4); }
+      if (what === 'debris' && !toldDebris) { toldDebris = true; kit.hud.say('Debris rides the flood. Jump it, or keep out of deep water.', 4); }
       return true;
     },
     sound(name) { sound.play(name); },
   };
+
+  /** For the end and title screens: hazards finish their fall, but nothing is hurt or heard. */
+  const harmless: HazardEvents = { hurt() { return false; }, sound() { /* quiet behind the end screen */ } };
 
   const winRun = () => {
     over = true;
@@ -266,24 +294,24 @@ function setup(kit: Kit): Game {
     const chainBonus = (chain - 1) * 150;
     score += chainBonus;
     sound.play('save');
-    if (chain >= 2) setTimeout(() => sound.play('chain'), 380);
     particles.burst(stall.x, stall.floor + 2.4, stall.z + 1, 70, 5, 2, 0.4, stall.color.r * 2.4, stall.color.g * 2.4, stall.color.b * 2.4, 1.5);
     if (saved >= GOAL) { winRun(); return; }
+    if (chain >= 2) after(0.38, () => sound.play('chain'));
     if (stall.opening) {
       market.openShortcut(stall);
-      setTimeout(() => sound.play('shortcut'), 250);
+      after(0.25, () => sound.play('shortcut'));
       kit.hud.say(`${stall.name} saved${chain >= 2 ? `, chain x${chain} +${chainBonus}` : ''}. A stair drops through the wall above it. ${GOAL - saved} to go.`, 4.5);
     } else {
       kit.hud.say(`${stall.name} saved${chain >= 2 ? `, chain x${chain} +${chainBonus}` : ''}. ${GOAL - saved} to go.`, 3.5);
     }
-    if (saved === 1 && stall.kind === 'awning') setTimeout(() => { if (!over) kit.hud.say('A raised awning is shelter: tiles can\'t reach you under it, and strength comes back.', 4.5); }, 4800);
+    if (saved === 1 && stall.kind === 'awning') after(4.8, () => kit.hud.say('A raised awning is shelter: tiles can\'t reach you under it, and strength comes back.', 4.5));
   };
 
   const nearestStall = (): Stall | null => {
     let best: Stall | null = null;
     let bestD = 3.4;
     for (const s of market.stalls) {
-      if (s.saved || s.lost) continue;
+      if (s.saved || s.lost || !s.atRisk) continue;
       const d = Math.hypot(s.x - player.x, s.z + 1.4 - player.z);
       if (d < bestD) { bestD = d; best = s; }
     }
@@ -351,9 +379,11 @@ function setup(kit: Kit): Game {
       }
       if (drain.clear >= 1) {
         storm.open(drain, level, pace());
-        floodClock = Math.max(0, floodClock - tuning.gulp);
+        // The backed-up water rushes away: the flood slows for a few seconds, but never falls.
+        rushLeft = tuning.gulp;
         drainsCleared += 1;
-        score += 120;
+        score += drainsPaid.has(drain) ? DRAIN_SCORE_AGAIN : DRAIN_SCORE;
+        drainsPaid.add(drain);
         sound.play('drainOpen');
         const working = storm.working(level);
         kit.hud.say(`Drain cleared. ${working} of ${storm.useful(level)} drains carry the water away.`, 3);
@@ -515,6 +545,30 @@ function setup(kit: Kit): Game {
     if (sheltered) sheltered.glow.emissiveIntensity = Math.max(sheltered.glow.emissiveIntensity, 4 + Math.sin(clock * 4));
   };
 
+  /** The storm reaches the next stalls on its schedule. */
+  const strikeStalls = () => {
+    while (struck < strikeOrder.length && time >= STRIKE_AT[struck]) {
+      const s = strikeOrder[struck];
+      struck += 1;
+      if (s.saved || s.lost) continue;
+      market.strike(s);
+      toldQuiet = false;
+      if (time < 1) continue;
+      sound.play('gust');
+      particles.burst(s.x, s.floor + 2.6, s.z + 0.5, 40, 4, 1.6, 0.5, s.color.r * 1.6, s.color.g * 1.6, s.color.b * 1.6, -3);
+      market.flash(kit.reducedMotion ? 0.08 : 0.25);
+      kit.hud.say(s.kind === 'awning' ? `A gust tore down the ${s.name} awning.`
+        : s.kind === 'lantern' ? `The wind blew the ${s.name} lanterns loose.`
+          : `Water is pouring into the ${s.name}. It needs sandbags.`, 3.5);
+    }
+    if (!toldQuiet && struck < strikeOrder.length && market.stalls.every((s) => s.saved || s.lost || !s.atRisk)) {
+      toldQuiet = true;
+      after(3.6, () => {
+        if (market.stalls.every((s) => s.saved || s.lost || !s.atRisk)) kit.hud.say('Every stall the storm has reached is safe. Clear drains before it hits the next one.', 4);
+      });
+    }
+  };
+
   const placeCamera = (dt: number, snap: boolean, distance: number) => {
     const fx = player.x;
     const fz = player.z;
@@ -564,15 +618,14 @@ function setup(kit: Kit): Game {
     if (carry === 'lantern' && carriedLantern >= 0) {
       const l = market.lanterns[carriedLantern];
       runner.group.updateMatrixWorld(true);
-      const at = new THREE.Vector3();
-      runner.hand.getWorldPosition(at);
-      l.x = at.x;
-      l.z = at.z;
-      l.y = at.y;
+      runner.hand.getWorldPosition(handAt);
+      l.x = handAt.x;
+      l.z = handAt.z;
+      l.y = handAt.y;
       l.mesh.visible = false;
     }
     market.playerLight.position.set(player.x + Math.sin(facing) * 0.6, feet + 2.2, player.z + Math.cos(facing) * 0.6);
-    market.playerLight.color.set(carry === 'lantern' ? carryColour : new THREE.Color(0xffd29a));
+    market.playerLight.color.copy(carry === 'lantern' ? carryColour : warmLight);
     market.playerLight.intensity = carry === 'lantern' ? 22 : 12;
     market.setLevel(level);
     weather.update(dt, clock, camera.position, storm, level);
@@ -627,15 +680,23 @@ function setup(kit: Kit): Game {
       height = 0; vy = 0; dashCharges = MAX_DASH; dashTimer = 0; dashRefill = 0;
       carry = 'none'; carriedLantern = -1; saved = 0; lost = 0; bagsPlaced = 0; lanternsHung = 0;
       tileIn = 6; debrisIn = 6; tickIn = 0; stepDistance = 0;
-      floodClock = 0; surgeExtra = 0; surge = 'waiting'; surgeAt = tuning.floodSeconds * 0.5; surgeTime = 0;
+      floodClock = 0; surgeExtra = 0; surge = 'waiting'; surgeAt = tuning.floodSeconds * 0.42; surgeTime = 0;
       strikeIn = 8; chain = 0; bestChain = 0; lastSaveAt = -100; drainsCleared = 0; shocks = 0; sheltered = null;
       toldClog = false; toldStrike = false; toldShelter = false; lastDrain = null;
-      kit.hud.counter('dry', 'Still dry', null);
-      target = 'none'; lastTarget = 'none'; lastStall = null; toldHeavy = false; toldDeep = false;
+      kit.hud.counter('saved', 'Saved', null);
+      target = 'none'; lastTarget = 'none'; lastStall = null; toldHeavy = false; toldDeep = false; toldDebris = false; toldQuiet = false;
+      later.length = 0; rushLeft = 0; drainsPaid.clear();
       over = false;
       started = true;
       market.reset(Math.floor(Math.random() * 100000));
       market.setLevel(level);
+      // The storm works up the hill, bottom terrace first, in a new order within each terrace every run.
+      strikeOrder.length = 0;
+      for (const s of market.stalls) strikeOrder.push(s);
+      const shuffle = strikeOrder.map((s) => s.terrace * 10 + Math.random());
+      strikeOrder.sort((a, b) => shuffle[a.index] - shuffle[b.index]);
+      struck = 0;
+      strikeStalls();
       hazards.clear();
       storm.reset(tuning.hazardPace);
       weather.reset();
@@ -647,12 +708,20 @@ function setup(kit: Kit): Game {
     },
     update(dt: number, input: InputState) {
       time += dt;
+      for (let i = later.length - 1; i >= 0; i -= 1) {
+        if (later[i].at > time) continue;
+        const due = later[i];
+        later.splice(i, 1);
+        if (!over) due.run();
+      }
+      strikeStalls();
       invulnerable = Math.max(0, invulnerable - dt);
       hurtFlash = Math.max(0, hurtFlash - dt * 2.5);
       sinceHurt += dt;
       const stormLevel = clamp01(time / tuning.floodSeconds);
       // Every working drain slows the flood.
-      const relief = Math.min(0.6, tuning.drain * storm.working(level));
+      rushLeft = Math.max(0, rushLeft - dt);
+      const relief = Math.min(MAX_RELIEF, tuning.drain * storm.working(level)) + (rushLeft > 0 ? RUSH_RELIEF : 0);
       floodClock += dt * (1 - relief);
       level = floodAt(floodClock) + surgeExtra;
 
@@ -769,18 +838,18 @@ function setup(kit: Kit): Game {
       hud.objective(`Save ${GOAL} stalls before the bridge floods: ${saved} of ${GOAL}`);
       hud.meter('health', sheltered ? 'Strength (sheltered)' : 'Strength', health);
       hud.meter('bridge', 'Bridge clear', clamp01(clearance / (BRIDGE_LEVEL - START_LEVEL)));
-      hud.counter('saved', 'Saved', `${saved} of ${GOAL}, ${dry} left`);
+      hud.counter('dry', 'Still dry', String(dry));
       hud.counter('drains', 'Drains open', `${storm.working(level)} / ${storm.useful(level)}`);
       hud.counter('carry', 'Carrying', carry === 'sandbag' ? 'Sandbag' : carry === 'lantern' ? 'Lantern' : 'Nothing');
       hud.counter('dash', 'Dash', String(dashCharges));
-      hud.counter('storm', 'Storm', chain >= 2 && time - lastSaveAt < CHAIN_WINDOW ? `${stage()}, chain x${chain}` : stage());
+      hud.counter('storm', 'Storm', stage());
       hud.counter('score', 'Score', String(Math.floor(score)));
 
       // Markers: only the nearest few of each kind, so the view stays readable. A stall about to flood always shows.
       const markers: Marker[] = [];
       const want = carry === 'sandbag' ? 'sandbag' : carry === 'lantern' ? 'lantern' : '';
       const away = (x: number, z: number): number => Math.hypot(x - player.x, z - player.z);
-      const openStalls = market.stalls.filter((s) => !s.saved && !s.lost && (want === '' || s.kind === want));
+      const openStalls = market.stalls.filter((s) => !s.saved && !s.lost && s.atRisk && (want === '' || s.kind === want));
       openStalls.sort((p, q) => away(p.x, p.z) - away(q.x, q.z));
       openStalls.forEach((s, i) => {
         const urgent = want !== '' || level > s.floor - 0.6;
@@ -789,7 +858,7 @@ function setup(kit: Kit): Game {
         markers.push({ x: s.x, y: s.floor + 3.4, z: s.z, color: colour, urgent, label: s.kind === 'awning' ? 'Awning' : s.kind === 'sandbag' ? 'Sandbags' : 'Lanterns' });
       });
       if (carry === 'none') {
-        const bagsWanted = market.stalls.some((s) => s.kind === 'sandbag' && !s.saved && !s.lost);
+        const bagsWanted = market.stalls.some((s) => s.kind === 'sandbag' && !s.saved && !s.lost && s.atRisk);
         const depots = market.depots.filter((d) => away(d.x, d.z) < 26).sort((p, q) => away(p.x, p.z) - away(q.x, q.z));
         if (bagsWanted && depots.length > 0) markers.push({ x: depots[0].x, y: depots[0].terraceY + 2.4, z: depots[0].z, color: 'rgba(120, 175, 255, 0.95)', label: 'Depot' });
         const loose = market.lanterns.filter((l) => !l.gone && !l.held && away(l.x, l.z) < 16).sort((p, q) => away(p.x, p.z) - away(q.x, q.z));
@@ -820,6 +889,11 @@ function setup(kit: Kit): Game {
       velocity.set(0, 0, 0);
       dashTimer = 0;
       placeCamera(dt, false, started ? 9 : 15);
+      // Whatever was falling or afloat when the run ended carries on, harmlessly.
+      if (started) {
+        hazards.update(dt, clock, level, { x: player.x, z: player.z, feet: 1000, ground: 0, vx: 0, vz: 0 }, 0, harmless);
+        storm.update(dt, clock, level, kit.reducedMotion);
+      }
       animate(dt, 0, false, started ? clamp01(time / tuning.floodSeconds) : 0.25, false);
       clearOverlay(kit.hud.canvas);
     },
@@ -839,7 +913,7 @@ function setup(kit: Kit): Game {
           waterLevel: Math.round(level * 100) / 100,
           bridgeClearance: Math.round(Math.max(0, BRIDGE_LEVEL - level) * 100) / 100,
           drainsOpen: storm.working(level),
-          floodSlowdown: Math.round(Math.min(0.6, tuning.drain * storm.working(level)) * 100) / 100,
+          floodSlowdown: Math.round(Math.min(MAX_RELIEF, tuning.drain * storm.working(level)) * 100) / 100,
           chain,
           shocks,
         },
@@ -854,7 +928,7 @@ function setup(kit: Kit): Game {
 export const gameDefinition: GameDefinition = {
   title: 'Monsoon',
   tagline: 'Save the night market before the river takes the bridge.',
-  briefing: 'The monsoon has broken over the hillside night market and the river is climbing the street. Crank up awnings, stack sandbags and hang the lanterns the wind tore loose: each stall you save opens a stair up the hill. Save eight before the water reaches the bridge.',
+  briefing: 'The monsoon has broken over the hillside night market and the river is climbing the street. As the storm strikes stall after stall, crank up awnings, stack sandbags and hang the lanterns the wind tore loose: each stall you save opens a stair up the hill. Save eight before the water reaches the bridge.',
   theme: { accent: '#ffb347', ink: '#f1ece2', surface: '#0b1320' },
   actions: { use: 'Work', dash: 'Dash', jump: 'Jump' },
   options: [

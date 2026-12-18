@@ -116,10 +116,11 @@ and sandbags are flattened spheres.
 - **Progress ring** (`OverlayState.channel`): fills over a stall while its awning is cranked, and
   over a drain while it is cleared.
 - **Kit HUD** (`kit.hud`): `objective` (the goal and count), meters `health` "Strength" (labelled
-  "Strength (sheltered)" under a saved awning) and `bridge` "Bridge clear". Counters: "Saved"
-  ("3 of 8, 9 left"), "Drains open" ("4 / 6", working drains out of those not yet drowned),
-  "Carrying", "Dash", "Storm" (the stage: Drizzle, Rising, Dam failing, Surge, Last stand, plus
-  ", chain x3" while a save chain lasts) and "Score". `say` carries prompts and events. They all
+  "Strength (sheltered)" under a saved awning) and `bridge` "Bridge clear". Counters: "Still dry"
+  ("9", stalls neither saved nor lost; the saved count lives only in the objective), "Drains open"
+  ("4 / 6", working drains out of those not yet drowned), "Carrying", "Dash", "Storm" (the stage
+  only, so its width stays steady: Drizzle, Rising, Dam failing, Surge, Last stand) and "Score".
+  A save chain is shown in the save notice. Markers appear only over stalls the storm has reached. `say` carries prompts and events. They all
   live in `src/game/index.ts`, in `update`.
 - **Drain** (`src/game/storm.ts`, `Drain`): an iron grate with a glowing rim, a rubbish pile while
   clogged and a turning swirl while open.

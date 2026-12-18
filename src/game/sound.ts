@@ -7,7 +7,7 @@ import type { Kit } from '../platform/kit/types';
 export type SoundName =
   | 'pick' | 'place' | 'hang' | 'drop' | 'save' | 'lost' | 'hit' | 'tileWarn' | 'tileSmash' | 'debrisHit'
   | 'splash' | 'dash' | 'jump' | 'land' | 'tick' | 'shortcut' | 'win' | 'lose' | 'step' | 'wade' | 'empty' | 'ready'
-  | 'drainOpen' | 'clog' | 'crackle' | 'zap' | 'surge' | 'chain' | 'shelter';
+  | 'drainOpen' | 'clog' | 'crackle' | 'zap' | 'surge' | 'chain' | 'shelter' | 'gust';
 
 export interface SoundState {
   /** 0 to 1: how far the storm has built. */
@@ -188,6 +188,7 @@ export function createSound(kit: Kit): Sound {
     osc.stop(at + 1.1);
   };
 
+  const running = (): boolean => ctx.state === 'running';
   let beatIn = 0;
   let beat = 0;
   let phrase = 0;
@@ -220,12 +221,14 @@ export function createSound(kit: Kit): Sound {
     zap: () => { burst(0.5, 'highpass', 2500, 0.6, 0, 800); tone(90, 'sawtooth', 0.4, 0.25, 40); tone(1800, 'square', 0.15, 0.08, 300); },
     surge: () => { tone(note(-24), 'sawtooth', 2.4, 0.18, note(-29), 0, 0.3); tone(note(-17), 'sawtooth', 2.4, 0.12, note(-22), 0.15, 0.3); burst(3, 'lowpass', 200, 0.7, 0, 50, brown); },
     chain: () => { [7, 12, 16].forEach((n, i) => pluck(note(n + 12), 0.12, i * 0.05)); },
+    gust: () => { burst(1.4, 'bandpass', 500, 0.45, 0, 1400); burst(0.9, 'lowpass', 300, 0.3, 0.3, 90, brown); tone(note(-5), 'triangle', 0.9, 0.08, note(-10), 0.1); },
     shelter: () => { tone(note(7), 'sine', 0.6, 0.07); tone(note(14), 'sine', 0.7, 0.05, 0, 0.08); },
   };
 
   return {
-    play(name) { effects[name](); },
+    play(name) { if (running()) effects[name](); },
     thunder(delay, strength) {
+      if (!running()) return;
       burst(0.25, 'highpass', 1200, 0.25 * strength, delay);
       burst(3.2, 'lowpass', 260, 0.9 * strength, delay + 0.05, 45, brown);
       burst(2.0, 'lowpass', 140, 0.6 * strength, delay + 0.5, 40, brown);
@@ -240,6 +243,9 @@ export function createSound(kit: Kit): Sound {
       drone.gain.setTargetAtTime(state.playing ? 0.025 + state.danger * 0.02 : 0.012, now, 0.6);
       droneFilter.frequency.setTargetAtTime(380 + state.danger * 600, now, 0.6);
       // The tune: a pentatonic line on a plucked string, quicker as the water climbs.
+      // Nothing is scheduled while the browser holds the context suspended (before the first
+      // tap or key): its clock stands at zero, so every note would pile up and sound at once.
+      if (!running()) return;
       beatIn -= dt;
       if (beatIn <= 0) {
         const tempo = state.playing ? 0.36 - state.danger * 0.12 : 0.6;
