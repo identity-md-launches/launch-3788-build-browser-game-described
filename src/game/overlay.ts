@@ -30,6 +30,8 @@ const view = new THREE.Vector3();
 const forward = new THREE.Vector3();
 const FONT = '600 12px system-ui, -apple-system, Segoe UI, sans-serif';
 const placed: number[] = [];
+const arrowed: number[] = [];
+const MAX_ARROWS = 4;
 
 export function clearOverlay(canvas: HTMLCanvasElement): void {
   const ctx = canvas.getContext('2d');
@@ -64,34 +66,40 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
   camera.getWorldDirection(forward);
   const heading = Math.atan2(forward.x, -forward.z);
 
-  // Compass strip. Top centre on a wide view. On an upright phone it goes under the objective and the
-  // pause button; on a phone on its side, into the gap between them, or under the objective if that is too small.
+  // Compass strip. On a wide view: top centre, moved right of the objective if the two would meet, or under it.
+  // On an upright phone it goes under the objective and the pause button; on a phone on its side, into the gap
+  // between them, or under the objective if that is too small. Markers keep to the room the kit leaves alone.
   const room = hudRoom(layout);
   const phone = room.shape !== 'wide';
   let stripWidth = Math.min(360, w * 0.5);
   let cx = w / 2;
   let top = 18;
-  // The part of the view the markers may use.
-  let fieldLeft = 0;
-  let fieldRight = w;
-  let fieldTop = 0;
-  let fieldBottom = h;
-  if (phone) {
-    const gap = room.slot.r - room.slot.l;
-    if (room.shape === 'side' && gap >= 150) {
-      stripWidth = Math.min(360, gap);
-      cx = (room.slot.l + room.slot.r) / 2;
-      top = room.slot.t + 10;
-      fieldTop = room.clear.t;
-    } else {
+  const gap = room.slot.r - room.slot.l;
+  if (room.shape === 'wide') {
+    stripWidth = Math.min(360, Math.max(200, gap));
+    if (cx - stripWidth / 2 < room.slot.l + 16) cx = room.slot.l + 16 + stripWidth / 2;
+    if (cx + stripWidth / 2 > room.slot.r) {
+      // No room beside the objective: under it.
       stripWidth = Math.min(360, room.clear.r - room.clear.l);
-      cx = (room.clear.l + room.clear.r) / 2;
+      cx = w / 2;
       top = room.clear.t + 10;
-      fieldTop = top + 24;
+    } else {
+      top = room.slot.t + 10;
     }
-    fieldRight = room.shape === 'side' ? room.clear.r : w;
-    fieldBottom = Math.max(fieldTop + 60, room.clear.b);
+  } else if (room.shape === 'side' && gap >= 150) {
+    stripWidth = Math.min(360, gap);
+    cx = (room.slot.l + room.slot.r) / 2;
+    top = room.slot.t + 10;
+  } else {
+    stripWidth = Math.min(360, room.clear.r - room.clear.l);
+    cx = (room.clear.l + room.clear.r) / 2;
+    top = room.clear.t + 10;
   }
+  // The part of the view the markers may use: inside the kit's free room and under the compass.
+  const fieldLeft = room.clear.l;
+  const fieldRight = room.clear.r;
+  const fieldTop = Math.max(room.clear.t, top + 26);
+  const fieldBottom = Math.max(fieldTop + 60, room.clear.b);
   ctx.font = FONT;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -130,8 +138,16 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
   const margin = phone ? 34 : 46;
   placed.length = 0;
   const tanHalf = Math.tan((camera.fov * Math.PI) / 360);
-  if (phone) {
-    // On a narrow view the arrows at the edges also step clear of the markers in view: note where those are first.
+  // Only the nearest few places off screen get an arrow, so the edges never fill up.
+  arrowed.length = 0;
+  for (const marker of state.markers) {
+    const d = Math.hypot(marker.x - state.playerX, marker.z - state.playerZ);
+    if (d >= 6) arrowed.push(d);
+  }
+  arrowed.sort((a, b) => a - b);
+  const arrowLimit = arrowed.length > MAX_ARROWS ? arrowed[MAX_ARROWS - 1] : Infinity;
+  {
+    // The arrows at the edges step clear of the markers in view: note where those are first.
     for (const marker of state.markers) {
       if (Math.hypot(marker.x - state.playerX, marker.z - state.playerZ) < 6) continue;
       view.set(marker.x, marker.y, marker.z).applyMatrix4(camera.matrixWorldInverse);
@@ -164,11 +180,10 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
     if (depth > 0.1) {
       sx = w / 2 + (view.x / (depth * tanHalf * camera.aspect)) * (w / 2);
       sy = h / 2 - (view.y / (depth * tanHalf)) * (h / 2);
-      inside = phone
-        ? sx > fieldLeft + margin && sx < fieldRight - margin && sy > fieldTop + 12 && sy < fieldBottom - 26
-        : sx > margin && sx < w - margin && sy > margin + 30 && sy < h - margin;
+      inside = sx > fieldLeft + margin && sx < fieldRight - margin && sy > fieldTop + 12 && sy < fieldBottom - 26;
     }
     if (distance < 6) continue;
+    if (!inside && distance > arrowLimit) continue;
     const pulse = marker.urgent && !state.reducedMotion ? 1 + 0.15 * Math.sin(state.time * 6) : 1;
     if (inside) {
       const size = 6 * pulse;
@@ -190,20 +205,17 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
       // Behind the camera: send the arrow to the bottom edge, on the side to turn towards.
       if (depth <= 0.1) { dy = Math.abs(dy) + Math.abs(view.z) * 0.5 + 0.001; if (Math.abs(dx) < 0.001) dx = 0.001; }
       const angle = Math.atan2(dy, dx);
-      const rx = phone ? (fieldRight - fieldLeft) / 2 - margin : w / 2 - margin;
-      const ry = phone ? Math.max(20, (fieldBottom - fieldTop) / 2 - 18) : h / 2 - margin - 10;
+      const rx = (fieldRight - fieldLeft) / 2 - margin;
+      const ry = Math.max(20, (fieldBottom - fieldTop) / 2 - 18);
       const scale = 1 / Math.max(Math.abs(Math.cos(angle)) / rx, Math.abs(Math.sin(angle)) / ry);
-      let ex = (phone ? (fieldLeft + fieldRight) / 2 : w / 2) + Math.cos(angle) * scale;
-      // Kept above the meters and counters along the bottom.
-      let ey = phone ? (fieldTop + fieldBottom) / 2 + Math.sin(angle) * scale : Math.min(h - 124, h / 2 + 10 + Math.sin(angle) * scale);
-      // On a tablet, where the kit shows its action buttons on a wide view: not under them.
-      if (!phone && room.touch && ex > room.buttons.l - 30 && ey > room.buttons.t - 24 && ey < room.buttons.b + 24) ex = room.buttons.l - 30;
+      const ex = (fieldLeft + fieldRight) / 2 + Math.cos(angle) * scale;
+      let ey = (fieldTop + fieldBottom) / 2 + Math.sin(angle) * scale;
       const words = `${Math.round(distance)} m`;
       const wordsX = ex - Math.cos(angle) * 26;
       const wordsDown = -Math.sin(angle) * 20;
       let worded = true;
-      if (phone) {
-        // On a narrow view an arrow and its distance take the nearest free row on their edge, instead of sitting on
+      {
+        // An arrow and its distance take the nearest free row on their edge, instead of sitting on
         // another arrow or on a marker in view. With no row free the arrow goes without its distance.
         const half = ctx.measureText(words).width / 2 + 3;
         worded = false;

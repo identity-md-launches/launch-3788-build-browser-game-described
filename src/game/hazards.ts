@@ -27,7 +27,13 @@ export class Hazards {
   tileHits = 0;
   debrisHits = 0;
 
-  constructor(scene: THREE.Scene, private particles: Particles, private terrain: Terrain) {
+  private particles!: Particles;
+  private terrain!: Terrain;
+
+  /** Builds the parts. Called once, straight after `new`. */
+  build(scene: THREE.Scene, particles: Particles, terrain: Terrain): this {
+    this.particles = particles;
+    this.terrain = terrain;
     const tileGeometry = new THREE.BoxGeometry(0.55, 0.07, 0.38);
     const tileMaterial = new THREE.MeshStandardMaterial({ color: 0xa0482c, roughness: 0.7 });
     const ringGeometry = new THREE.RingGeometry(0.86, 1, 40).rotateX(-Math.PI / 2);
@@ -54,6 +60,7 @@ export class Hazards {
       scene.add(mesh);
       this.debris.push({ active: false, x: 0, z: 0, vx: 0, vz: 0, life: 0, mesh, radius: kind === 1 ? 1.2 : 0.75, bob: Math.random() * 6 });
     }
+    return this;
   }
 
   get debrisAfloat(): number {

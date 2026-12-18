@@ -25,6 +25,7 @@ import { buildRunner, type Carry } from './runner';
 import { createSound } from './sound';
 import { DRAIN_SECONDS, LIVE_RADIUS, Storm, type Drain } from './storm';
 import { BRIDGE_LEVEL, terraceMid } from './terrain';
+import { buildSky } from './sky';
 import { buildWeather } from './weather';
 
 type Difficulty = 'standard' | 'calm' | 'deluge';
@@ -73,11 +74,12 @@ function setup(kit: Kit): Game {
 
   const market = buildMarket(kit, scene);
   const terrain = market.terrain;
-  const particles = new Particles(kit.quality === 'low' ? 800 : 2000);
+  const sky = buildSky(scene, kit.quality);
+  const particles = new Particles().build(kit.quality === 'low' ? 800 : 2000);
   scene.add(particles.points);
   const weather = buildWeather(scene, particles, kit.quality === 'low' ? 1400 : kit.quality === 'medium' ? 2600 : 4000);
-  const hazards = new Hazards(scene, particles, terrain);
-  const storm = new Storm(scene, particles, terrain);
+  const hazards = new Hazards().build(scene, particles, terrain);
+  const storm = new Storm().build(scene, particles, terrain);
   const sound = createSound(kit);
   const runner = buildRunner();
   runner.group.name = 'runner';
@@ -96,6 +98,12 @@ function setup(kit: Kit): Game {
   let facing = Math.PI;
   let camYaw = 0;
   let camPitch = 0.42;
+  /** How far the camera sits from the runner now: pulled in when a stall stands between them. */
+  let camReach = 8.5;
+  const ray = new THREE.Raycaster();
+  const rayDirection = new THREE.Vector3();
+  const lookAt = new THREE.Vector3();
+  const occluders: THREE.Object3D[] = market.stalls.map((s) => s.group);
   let shake = 0;
   let time = 0;
   let clock = 0;
@@ -511,7 +519,7 @@ function setup(kit: Kit): Game {
     const fx = player.x;
     const fz = player.z;
     const fy = Math.max(ground() + height, level) + 1.5;
-    if (snap) focus.set(fx, fy, fz); else focus.lerp(new THREE.Vector3(fx, fy, fz), 1 - Math.exp(-dt * 9));
+    if (snap) focus.set(fx, fy, fz); else focus.lerp(lookAt.set(fx, fy, fz), 1 - Math.exp(-dt * 9));
     const flat = Math.cos(camPitch) * distance;
     let cx = focus.x + Math.sin(camYaw) * flat;
     let cz = focus.z + Math.cos(camYaw) * flat;
@@ -519,7 +527,22 @@ function setup(kit: Kit): Game {
     cz = Math.min(44, cz);
     let cy = focus.y + Math.sin(camPitch) * distance;
     cy = Math.max(cy, terrain.groundY(cx, cz) + 0.8, level + 0.6);
-    camera.position.set(cx, cy, cz);
+    // A stall between the runner and the camera pulls the camera in front of it, quickly; it eases back out.
+    lookAt.set(focus.x, focus.y + 0.3, focus.z);
+    rayDirection.set(cx - lookAt.x, cy - lookAt.y, cz - lookAt.z);
+    const full = rayDirection.length();
+    rayDirection.divideScalar(Math.max(full, 0.0001));
+    ray.set(lookAt, rayDirection);
+    ray.far = full;
+    let reach = full;
+    for (const hit of ray.intersectObjects(occluders, true)) {
+      if (!hit.object.visible || !(hit.object instanceof THREE.Mesh)) continue;
+      reach = Math.max(1.8, hit.distance - 0.4);
+      break;
+    }
+    camReach = snap || reach < camReach ? reach : camReach + (reach - camReach) * Math.min(1, dt * 2.5);
+    camera.position.copy(lookAt).addScaledVector(rayDirection, camReach);
+    camera.position.y = Math.max(camera.position.y, level + 0.4);
     if (shake > 0.001) {
       camera.position.x += (Math.random() - 0.5) * shake;
       camera.position.y += (Math.random() - 0.5) * shake;
@@ -558,6 +581,7 @@ function setup(kit: Kit): Game {
       sound.thunder(0.3 + Math.random() * 1.4, weather.strike);
     }
     market.update(dt, clock, focus, weather.wind);
+    sky.update(clock, camera.position, kit.reducedMotion ? Math.min(0.15, market.flashLevel()) : market.flashLevel(), storm);
     kit.renderer.getDrawingBufferSize(viewSize);
     particles.update(dt, viewSize.y, camera.fov);
     sound.update(dt, { storm, wade, danger: clamp01((level - 1) / (BRIDGE_LEVEL - 1)), playing });
@@ -752,22 +776,28 @@ function setup(kit: Kit): Game {
       hud.counter('storm', 'Storm', chain >= 2 && time - lastSaveAt < CHAIN_WINDOW ? `${stage()}, chain x${chain}` : stage());
       hud.counter('score', 'Score', String(Math.floor(score)));
 
+      // Markers: only the nearest few of each kind, so the view stays readable. A stall about to flood always shows.
       const markers: Marker[] = [];
       const want = carry === 'sandbag' ? 'sandbag' : carry === 'lantern' ? 'lantern' : '';
-      for (const s of market.stalls) {
-        if (s.saved || s.lost) continue;
-        if (want !== '' && s.kind !== want) continue;
+      const away = (x: number, z: number): number => Math.hypot(x - player.x, z - player.z);
+      const openStalls = market.stalls.filter((s) => !s.saved && !s.lost && (want === '' || s.kind === want));
+      openStalls.sort((p, q) => away(p.x, p.z) - away(q.x, q.z));
+      openStalls.forEach((s, i) => {
+        const urgent = want !== '' || level > s.floor - 0.6;
+        if (i >= 3 && !(urgent && i < 5)) return;
         const colour = s.kind === 'awning' ? 'rgba(255, 211, 106, 0.95)' : s.kind === 'sandbag' ? 'rgba(222, 196, 140, 0.95)' : 'rgba(255, 128, 96, 0.95)';
-        markers.push({ x: s.x, y: s.floor + 3.4, z: s.z, color: colour, urgent: want !== '' || level > s.floor - 0.6, label: s.kind === 'awning' ? 'Awning' : s.kind === 'sandbag' ? 'Sandbags' : 'Lanterns' });
-      }
+        markers.push({ x: s.x, y: s.floor + 3.4, z: s.z, color: colour, urgent, label: s.kind === 'awning' ? 'Awning' : s.kind === 'sandbag' ? 'Sandbags' : 'Lanterns' });
+      });
       if (carry === 'none') {
         const bagsWanted = market.stalls.some((s) => s.kind === 'sandbag' && !s.saved && !s.lost);
-        if (bagsWanted) for (const d of market.depots) if (Math.hypot(d.x - player.x, d.z - player.z) < 26) markers.push({ x: d.x, y: d.terraceY + 2.4, z: d.z, color: 'rgba(120, 175, 255, 0.95)', label: 'Depot' });
-        for (const l of market.lanterns) if (!l.gone && !l.held && Math.hypot(l.x - player.x, l.z - player.z) < 16) markers.push({ x: l.x, y: l.y + 1, z: l.z, color: 'rgba(255, 170, 120, 0.9)', label: 'Lantern' });
+        const depots = market.depots.filter((d) => away(d.x, d.z) < 26).sort((p, q) => away(p.x, p.z) - away(q.x, q.z));
+        if (bagsWanted && depots.length > 0) markers.push({ x: depots[0].x, y: depots[0].terraceY + 2.4, z: depots[0].z, color: 'rgba(120, 175, 255, 0.95)', label: 'Depot' });
+        const loose = market.lanterns.filter((l) => !l.gone && !l.held && away(l.x, l.z) < 16).sort((p, q) => away(p.x, p.z) - away(q.x, q.z));
+        for (const l of loose.slice(0, 2)) markers.push({ x: l.x, y: l.y + 1, z: l.z, color: 'rgba(255, 170, 120, 0.9)', label: 'Lantern' });
       }
-      if (carry !== 'sandbag') for (const d of storm.drains) {
-        if (!d.clogged || level >= d.floor + 1.4 || Math.hypot(d.x - player.x, d.z - player.z) > 30) continue;
-        markers.push({ x: d.x, y: Math.max(d.floor, level) + 1.4, z: d.z, color: 'rgba(255, 140, 70, 0.95)', urgent: level > d.floor - 0.3, label: 'Drain' });
+      if (carry !== 'sandbag') {
+        const clogged = storm.drains.filter((d) => d.clogged && level < d.floor + 1.4 && away(d.x, d.z) <= 30).sort((p, q) => away(p.x, p.z) - away(q.x, q.z));
+        for (const d of clogged.slice(0, 2)) markers.push({ x: d.x, y: Math.max(d.floor, level) + 1.4, z: d.z, color: 'rgba(255, 140, 70, 0.95)', urgent: level > d.floor - 0.3, label: 'Drain' });
       }
       const ring = target === 'crank' && stall && stall.crank > 0 ? { x: stall.x, y: stall.floor + 3, z: stall.z + 0.5, progress: stall.crank }
         : target === 'drain' && drain && drain.clear > 0 ? { x: drain.x, y: Math.max(drain.floor, level) + 1.2, z: drain.z, progress: drain.clear } : null;
@@ -785,7 +815,7 @@ function setup(kit: Kit): Game {
     idle(dt: number) {
       // Title and end screens: the market stays alive and the camera drifts around it.
       camYaw += dt * (started ? 0.08 : 0.05);
-      if (!started) camPitch = 0.5;
+      if (!started) camPitch = 0.3;
       hurtFlash = Math.max(0, hurtFlash - dt * 2.5);
       velocity.set(0, 0, 0);
       dashTimer = 0;
@@ -816,7 +846,7 @@ function setup(kit: Kit): Game {
       };
     },
   };
-  camPitch = 0.5;
+  camPitch = 0.3;
   placeCamera(0, true, 15);
   return game;
 }
@@ -824,11 +854,11 @@ function setup(kit: Kit): Game {
 export const gameDefinition: GameDefinition = {
   title: 'Monsoon',
   tagline: 'Save the night market before the river takes the bridge.',
-  briefing: 'The monsoon has broken over the hillside market and the river is climbing the street. Raise awnings, stack sandbags and gather the lanterns the wind tore loose. Every stall you save drops a stair through the wall above it. Save eight before the water reaches the bridge deck.',
+  briefing: 'The monsoon has broken over the hillside night market and the river is climbing the street. Crank up awnings, stack sandbags and hang the lanterns the wind tore loose: each stall you save opens a stair up the hill. Save eight before the water reaches the bridge.',
   theme: { accent: '#ffb347', ink: '#f1ece2', surface: '#0b1320' },
   actions: { use: 'Work', dash: 'Dash', jump: 'Jump' },
   options: [
-    { id: 'difficulty', label: 'Storm', choices: [{ id: 'standard', label: 'Monsoon' }, { id: 'calm', label: 'Light rain' }, { id: 'deluge', label: 'Deluge' }] },
+    { id: 'difficulty', label: 'Rain', choices: [{ id: 'standard', label: 'Heavy' }, { id: 'calm', label: 'Light' }, { id: 'deluge', label: 'Wild' }] },
   ],
   setup,
 };

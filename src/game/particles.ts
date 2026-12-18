@@ -39,18 +39,19 @@ export interface Spark {
 }
 
 export class Particles {
-  readonly points: THREE.Points;
-  private capacity: number;
+  points!: THREE.Points;
+  private capacity!: number;
   private count = 0;
-  private data: Float32Array; // x y z vx vy vz life maxLife size r g b lift drag
-  private positions: Float32Array;
-  private colors: Float32Array;
-  private sizes: Float32Array;
+  private data!: Float32Array; // x y z vx vy vz life maxLife size r g b lift drag
+  private positions!: Float32Array;
+  private colors!: Float32Array;
+  private sizes!: Float32Array;
   private geometry = new THREE.BufferGeometry();
-  private material: THREE.ShaderMaterial;
+  private material!: THREE.ShaderMaterial;
   private static STRIDE = 14;
 
-  constructor(capacity: number) {
+  /** Builds the parts. Called once, straight after `new`. */
+  build(capacity: number): this {
     this.capacity = capacity;
     this.data = new Float32Array(capacity * Particles.STRIDE);
     this.positions = new Float32Array(capacity * 3);
@@ -71,6 +72,7 @@ export class Particles {
     this.points.frustumCulled = false;
     this.points.renderOrder = 5;
     this.geometry.setDrawRange(0, 0);
+    return this;
   }
 
   emit(s: Spark): void {

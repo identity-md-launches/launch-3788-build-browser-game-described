@@ -35,12 +35,14 @@ export class Terrain {
   readonly posts: Post[] = [];
   readonly blocks: Block[] = [];
 
-  constructor() {
+  /** Builds the parts. Called once, straight after `new`. */
+  build(): this {
     // The switchback street: east ramps on even walls, west ramps on odd ones.
     for (let band = 0; band < TERRACES - 1; band += 1) {
       const east = band % 2 === 0;
       this.openings.push({ band, x0: east ? 27.6 : -HALF_X - 1, x1: east ? HALF_X + 1 : -27.6, open: true });
     }
+    return this;
   }
 
   /** Which terrace z is on, or -1 inside a wall band. */

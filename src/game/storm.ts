@@ -53,15 +53,21 @@ export class Storm {
   readonly drains: Drain[] = [];
   readonly strike: Strike = { x: 0, z: 0, ground: 0, left: 0, total: 1, wet: false, active: false };
   private readonly posts: Array<{ x: number; z: number; y: number }> = [];
-  private readonly ring: THREE.Mesh;
-  private readonly ringMaterial: THREE.MeshBasicMaterial;
-  private readonly bolt: THREE.Line;
-  private readonly boltMaterial: THREE.LineBasicMaterial;
-  private readonly boltPositions: Float32Array;
-  private readonly light: THREE.PointLight;
+  private ring!: THREE.Mesh;
+  private ringMaterial!: THREE.MeshBasicMaterial;
+  private bolt!: THREE.Line;
+  private boltMaterial!: THREE.LineBasicMaterial;
+  private boltPositions!: Float32Array;
+  private light!: THREE.PointLight;
   private boltLife = 0;
 
-  constructor(scene: THREE.Scene, private particles: Particles, private terrain: Terrain) {
+  private particles!: Particles;
+  private terrain!: Terrain;
+
+  /** Builds the parts. Called once, straight after `new`. */
+  build(scene: THREE.Scene, particles: Particles, terrain: Terrain): this {
+    this.particles = particles;
+    this.terrain = terrain;
     // The lamp posts market.ts puts along the front of each terrace.
     for (let k = 0; k < TERRACES - 1; k += 1) {
       for (const x of [-25, -8, 9, 25]) {
@@ -137,6 +143,7 @@ export class Storm {
     scene.add(this.bolt);
     this.light = new THREE.PointLight(0x8cc4ff, 0, 16, 1.4);
     scene.add(this.light);
+    return this;
   }
 
   /** Drains that are clear and not too deep under water to help. */

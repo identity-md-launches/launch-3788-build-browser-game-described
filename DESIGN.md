@@ -39,6 +39,14 @@ label, so colour is never the only cue:
 | Crank ring | `rgba(255, 190, 110, 0.95)` on `rgba(10, 14, 22, 0.6)` | none |
 | Hurt edge | `rgba(190, 30, 20, a)` | none, and off with reduced motion |
 
+Sky (`src/game/sky.ts`, one shader on a dome): zenith `vec3(0.012, 0.018, 0.032)`, warm town haze
+on the horizon `vec3(0.085, 0.07, 0.075)`, cloud undersides from `vec3(0.04, 0.045, 0.06)` to a
+lamp-lit `vec3(0.15, 0.1, 0.085)` low down, lightning `vec3(0.5, 0.58, 0.82)`, two ridges of hills
+`vec3(0.03, 0.035, 0.048)` and `vec3(0.014, 0.017, 0.022)`, and village lights between
+`vec3(1.0, 0.62, 0.3)` and `vec3(1.0, 0.85, 0.55)`. The floodwater reflects a generated
+environment (`reflections()` in `src/game/market.ts`): a dome from `0x2a1d1a` to `0x05080e` ringed
+by 64 HDR lamps in amber, gold, red and one cold blue.
+
 World palette (`src/game/market.ts`): background `0x0a0f17`, fog `0x0b1119`, moonlight `0x9db4e8`,
 sky/ground fill `0x5c6f96`/`0x22180f`, floodwater `0x2c3530` at 0.86 opacity, lamp light
 `0xffa04a`/`0xffc27a`. The twelve awnings come from `STALL_COLOURS`, saturated market colours
@@ -66,11 +74,17 @@ means water: drains working, or water that is about to be live.
 - The overlay reads `kit.hud.layout()` every frame. `src/game/hudroom.ts` turns it into boxes
   for three shapes: `wide` (desktop or tablet), `upright` (phone, 600 wide or less) and `side`
   (short view or phone on its side).
-- Wide: the compass is centred at the top, and markers and edge arrows may use the whole view
-  except the bottom 124 px (kit meters and counters) and the action buttons when touch is on.
+- Wide: the compass is centred at the top unless it would meet the objective. Then it moves
+  into the top-row gap, 16 px right of the objective, or under the objective if the gap is
+  narrower than the strip (`src/game/overlay.ts:78`). Markers and edge arrows stay inside the
+  kit's `free` room, under the compass (`overlay.ts:101`), as on a phone.
 - Upright phone: the compass sits under the objective inside `free`. Markers and arrows stay in
   the free field, and arrows step clear of each other and of markers, dropping their distance if
-  there is no free row.
+  there is no free row. This stepping now runs in every shape.
+- Density: the game sends at most three stall markers (five when stalls are about to flood), the
+  nearest depot, the two nearest loose lanterns and the two nearest clogged drains
+  (`src/game/index.ts:779`). Only the four nearest off-screen targets get an edge arrow
+  (`overlay.ts:34`).
 - Side: the compass goes in the top-row gap if it is at least 150 px wide, otherwise under the
   objective.
 - Render targets are sized from `renderer.getDrawingBufferSize()`. The game never sets the pixel
@@ -78,9 +92,13 @@ means water: drains working, or water that is about to be live.
 
 ## Elevation & Depth
 
-Depth lives in the 3D scene, not in UI chrome: exponential fog, a shadow-casting moon, a pool of
-point lights handed to the stalls nearest the runner, and bloom (`UnrealBloomPass`, strength 0.55)
-on medium and high quality. The overlay draws a radial vignette over the view. The HUD has no
+Depth lives in the 3D scene, not in UI chrome: a storm-cloud sky dome with hills and village
+lights (`src/game/sky.ts`, 3, 4 or 5 noise octaves by quality), exponential fog, a
+shadow-casting moon (2048 px shadow map on high, 1024 otherwise, none on low, which the kit
+switches off), a pool of point lights handed to the stalls nearest the runner, floodwater that
+reflects lamp light, and bloom (`UnrealBloomPass`, strength 0.55) on medium and high quality. The
+camera pulls in front of any stall that stands between it and the runner, and eases back out
+(`src/game/index.ts:530`). The overlay draws a radial vignette over the view. The HUD has no
 shadows of its own.
 
 ## Shapes
@@ -107,6 +125,10 @@ and sandbags are flattened spheres.
   clogged and a turning swirl while open.
 - **Strike warning** (`Storm.call` and `update`): a blue ring over the water around a lamp post,
   growing for 1.9 s × the storm's warning factor, then a bolt, sparks and a light.
+- **Title screen copy** (`gameDefinition`): title "Monsoon", tagline "Save the night market
+  before the river takes the bridge.", a three-sentence briefing, and one option, "Rain": Heavy
+  (default, `standard`), Light (`calm`) and Wild (`deluge`). The labels are short so the kit's
+  segmented control fits at 320 wide.
 - **End screen** (`kit.end`): a title in the game's words ("The market stands", "The bridge went
   under", "The flood took you", "Too many stalls went under"), a one-sentence reason, and six
   result lines (time, stalls, drains cleared, best chain or stalls lost, lanterns, sandbags or
@@ -116,9 +138,11 @@ and sandbags are flattened spheres.
 
 The kit switches its HUD between wide, upright and short. The overlay follows through
 `hudroom.ts` and never draws over the kit's pieces or the safe-area insets. On touch the kit adds
-the Work, Dash and Jump buttons, and edge arrows move left of them on a wide touch view. A DOM
-check found no horizontal overflow at 390 and 1440 wide. Rendered layouts weren't inspected,
-because WebGL on this machine was too slow to screenshot.
+the Work, Dash and Jump buttons. The free room the overlay keeps to leaves them out, in every
+shape. Rendered in headless Chromium at 1280×720, 390×844 (touch) and 844×390 (touch) during
+play: no bright overlay pixel inside the objective, meters, counters, action buttons or pause
+button, and none on the edge of the view. Screenshots were viewed at all three sizes. The title
+screen has no horizontal overflow at 320, 390 and 1440 wide, and no text is cut off.
 
 ## Do's and Don'ts
 

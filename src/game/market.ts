@@ -194,12 +194,14 @@ export interface Market {
   setLevel(level: number): void;
   /** Lightning, 0 to 1. */
   flash(amount: number): void;
+  /** How bright the lightning is now, 0 to 1. */
+  flashLevel(): number;
   update(dt: number, clock: number, focus: THREE.Vector3, wind: number): void;
   readonly playerLight: THREE.PointLight;
 }
 
 export function buildMarket(kit: Kit, scene: THREE.Scene): Market {
-  const terrain = new Terrain();
+  const terrain = new Terrain().build();
   const high = kit.quality === 'high';
   const low = kit.quality === 'low';
   scene.background = new THREE.Color(0x0a0f17);
@@ -637,6 +639,12 @@ export function buildMarket(kit: Kit, scene: THREE.Scene): Market {
   terrain.blocks.push({ x0: -6, z0: templeZ - 3, x1: 6, z1: templeZ + 2.6 });
 
   // ---- the river, the far bank and the bridge --------------------------------
+  // The far bank stays low and flat by the water, so the river reads as open water from the market,
+  // then climbs into rolling hills. bz is metres back from the bank's near edge (20 m short of the river).
+  const bankY = (bx: number, bz: number): number => {
+    const roll = Math.min(1, Math.max(0, (bz - 14) / 12));
+    return Math.max(0, bz - 16) * 0.34 + roll * (Math.sin(bx * 0.11) * 1.4 + Math.sin(bx * 0.033 + 1) * 3) - 2.4;
+  };
   const bed = new THREE.Mesh(new THREE.BoxGeometry(400, 1, 60), new THREE.MeshStandardMaterial({ color: 0x1a1712, roughness: 1 }));
   bed.position.set(0, -3, RIVER_Z + 30);
   scene.add(bed);
@@ -645,7 +653,7 @@ export function buildMarket(kit: Kit, scene: THREE.Scene): Market {
   for (let i = 0; i < bankPos.count; i += 1) {
     const bz = bankPos.getZ(i) + 30;
     const bx = bankPos.getX(i);
-    bankPos.setY(i, Math.max(0, bz - 2) * 0.32 + Math.sin(bx * 0.11) * 1.4 + Math.sin(bx * 0.033 + 1) * 3 - 1.5);
+    bankPos.setY(i, bankY(bx, bz));
   }
   bankShape.computeVertexNormals();
   const bank = new THREE.Mesh(bankShape, new THREE.MeshStandardMaterial({ color: 0x1d2a1c, roughness: 1 }));
@@ -657,7 +665,7 @@ export function buildMarket(kit: Kit, scene: THREE.Scene): Market {
   for (let i = 0; i < 60; i += 1) {
     const tx = -110 + i * 3.7 + (rand() - 0.5) * 3;
     const tz = RIVER_Z + 26 + rand() * 30;
-    const ty = Math.max(0, tz - RIVER_Z - 22) * 0.32 + Math.sin(tx * 0.11) * 1.4 + Math.sin(tx * 0.033 + 1) * 3 + 0.5;
+    const ty = bankY(tx, tz - RIVER_Z - 20) + 0.5;
     v3.set(tx, ty, tz);
     s3.set(1 + rand(), 1.4 + rand() * 1.4, 1 + rand());
     m4.compose(v3, q, s3);
@@ -702,7 +710,7 @@ export function buildMarket(kit: Kit, scene: THREE.Scene): Market {
   normals.repeat.set(24, 24);
   const water = new THREE.Mesh(
     new THREE.PlaneGeometry(260, 200, 1, 1).rotateX(-Math.PI / 2),
-    new THREE.MeshStandardMaterial({ color: 0x2c3530, roughness: 0.12, metalness: 0.35, transparent: true, opacity: 0.86, normalMap: normals, normalScale: new THREE.Vector2(0.6, 0.6) }),
+    new THREE.MeshStandardMaterial({ color: 0x2c3530, roughness: 0.12, metalness: 0.35, transparent: true, opacity: 0.86, normalMap: normals, normalScale: new THREE.Vector2(0.6, 0.6), envMap: reflections(kit), envMapIntensity: low ? 0.6 : 0.9 }),
   );
   water.position.set(0, 0, 20);
   water.receiveShadow = true;
@@ -777,6 +785,9 @@ export function buildMarket(kit: Kit, scene: THREE.Scene): Market {
     },
     flash(amount) {
       flashLevel = Math.max(flashLevel, amount);
+    },
+    flashLevel() {
+      return flashLevel;
     },
     update(dt, clock, focus, wind) {
       flashLevel = Math.max(0, flashLevel - dt * 3);
@@ -853,6 +864,43 @@ export function buildMarket(kit: Kit, scene: THREE.Scene): Market {
     },
   };
   return market;
+}
+
+/**
+ * What the floodwater reflects: the night sky, the glow of the town in the haze, and rows of warm
+ * lamps around the market. Rendered once into a prefiltered environment map, so the water
+ * shimmers with lamp light as its ripples move.
+ */
+function reflections(kit: Kit): THREE.Texture {
+  const room = new THREE.Scene();
+  const domeGeometry = new THREE.SphereGeometry(50, 32, 16);
+  const colours: number[] = [];
+  const position = domeGeometry.getAttribute('position');
+  const low = new THREE.Color(0x2a1d1a);
+  const high = new THREE.Color(0x05080e);
+  const c = new THREE.Color();
+  for (let i = 0; i < position.count; i += 1) {
+    const h = position.getY(i) / 50;
+    c.copy(low).lerp(high, Math.min(1, Math.max(0, h * 1.8 + 0.1)));
+    colours.push(c.r, c.g, c.b);
+  }
+  domeGeometry.setAttribute('color', new THREE.Float32BufferAttribute(colours, 3));
+  room.add(new THREE.Mesh(domeGeometry, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
+  const lampGeometry = new THREE.SphereGeometry(0.9, 8, 6);
+  const tints = [new THREE.Color(5, 2.6, 1.0), new THREE.Color(4.5, 3.4, 1.6), new THREE.Color(4, 1.4, 1.2), new THREE.Color(2.2, 3.2, 4.5)];
+  for (let i = 0; i < 64; i += 1) {
+    const a = (i / 64) * Math.PI * 2 + Math.sin(i * 12.9898) * 0.08;
+    const y = 2 + ((i * 7) % 5) * 2.2;
+    const lamp = new THREE.Mesh(lampGeometry, new THREE.MeshBasicMaterial({ color: tints[i % tints.length] }));
+    lamp.position.set(Math.cos(a) * 40, y, Math.sin(a) * 40);
+    room.add(lamp);
+  }
+  const pmrem = new THREE.PMREMGenerator(kit.renderer);
+  const target = pmrem.fromScene(room, 0, 0.1, 120);
+  pmrem.dispose();
+  domeGeometry.dispose();
+  lampGeometry.dispose();
+  return target.texture;
 }
 
 const TERRACE_DEPTH_SAFE = 8.4;
