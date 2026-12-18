@@ -1,6 +1,7 @@
 // What is drawn over the view on the kit's HUD canvas: a compass strip, a
-// marker for each place the player has to go, the ring that fills while a
-// brazier is being lit, and the dark and red edges of the screen.
+// marker for each place the runner has to go (labelled with what it is), the
+// ring that fills while an awning is cranked, and the dark and red edges of
+// the screen.
 //
 // The compass and the markers are laid out three ways: for a wide view, for an
 // upright phone and for a phone on its side. On a phone they keep to the room
@@ -9,7 +10,7 @@ import * as THREE from 'three';
 import type { HudLayout } from '../platform/kit/types';
 import { hudRoom } from './hudroom';
 
-export interface Marker { x: number; y: number; z: number; color: string; urgent?: boolean }
+export interface Marker { x: number; y: number; z: number; color: string; urgent?: boolean; /** A word saying what the marker is, so colour is never the only cue. */ label?: string }
 
 export interface OverlayState {
   camera: THREE.PerspectiveCamera;
@@ -180,7 +181,7 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
       ctx.closePath();
       ctx.fill();
       ctx.fillStyle = 'rgba(240, 236, 226, 0.9)';
-      ctx.fillText(`${Math.round(distance)} m`, sx, sy + size + 11);
+      ctx.fillText(marker.label ? `${marker.label} ${Math.round(distance)} m` : `${Math.round(distance)} m`, sx, sy + size + 11);
       ctx.globalAlpha = 1;
     } else {
       // Off screen: an arrow on the edge, pointing the way.
